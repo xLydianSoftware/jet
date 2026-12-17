@@ -397,15 +397,18 @@ and both ICs (across symbols per bar, and over all observations at once).
    (`iff(s, f)`) and outside f's set are not observations.
 3. `res.per_bar` (bars x targets): per bar, Spearman across the rows (pandas ranks with average ties over the pairs
    valid in both, then Pearson of the ranks; NaN with fewer than 2 pairs). `res.pooled` (targets x ic, n): Spearman over
-   all observations at once. `res.monthly` (calendar months, UTC, x targets): the same per month.
+   all observations at once. A monthly IC (Spearman over each month's observations) was built and removed; the
+   chart shows the IC by target instead.
 4. `res.summary(chart=True, over="30d")`: per target the per-bar IC's mean, std (ddof=1), ir = mean / std, t = ir x sqrt(n),
    nw_t (Newey-West, Bartlett kernel, population variance, lag = the bars of the longest forward inside the target
-   minus 1, 0 without one), n; pooled_ic, pooled_n, and months_positive, the share of months with IC > 0. The chart
-   draws each target's cumulative per-bar IC, its rolling mean over `over` (agreed spelling, as `over=` in
-   the methods along time; drawn once the window spans `over` from the first IC) and the monthly IC.
+   minus 1, 0 without one), n; pooled_ic, pooled_n. The chart draws the mean per-bar IC of each target as bars with
+   its t above (as xfactor's "mean rank-ic by horizon"; a return ahead named by its length, "2h", "1d after 9d"),
+   then a plot per target: the per-bar IC's rolling mean over `over` as a line (agreed spelling, as `over=` in the
+   methods along time; drawn once the window spans `over` from the first IC) over its cumulative sum as a shaded
+   area, on its own right axis with 0 at the same height.
 5. Check: tests/test_ic.py. TestForward against pandas `shift(-n)` of the panel, with and without `after`, and the
-   chain raising; TestIC against scipy's spearmanr per bar (with a trigger by `iff`), over the stacked observations
-   and per month, and the summary's statistics written out with numpy.
+   chain raising; TestIC against scipy's spearmanr per bar (with a trigger by `iff`) and over the stacked
+   observations, and the summary's statistics written out with numpy.
 
 ## Built, then agreed
 

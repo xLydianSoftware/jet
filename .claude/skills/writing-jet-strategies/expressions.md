@@ -119,5 +119,5 @@ A chain whose expressions read `forward` raises; `ic` is not an expression, it i
 | `x.forward("1d", after="9d")` | from day 9 to day 10: the daily buckets of a 10-day return |
 | `f.ic(r)(data)`, `f.ic([r1, r2])(data)` | IC of f against each target, one column each |
 | `iff(s, f).ic(r)(data)` | only where the trigger s holds (NaN are not observations) |
-| `res.summary()` | per target: mean, std, ir, t, nw_t (Newey-West, lag = forward bars - 1), n, pooled_ic, pooled_n, months_positive; draws the chart (`chart=False` without; `over="90d"` the rolling mean's window, default 30d) |
-| `res.per_bar`, `res.monthly`, `res.pooled` | Spearman across symbols per bar; over each month's (bar, row) pairs; over all of them, with n |
+| `res.summary()` | per target: mean, std, ir, t, nw_t (Newey-West, lag = forward bars - 1), n, pooled_ic, pooled_n; draws the chart (mean IC by target as bars with t, then per target the rolling mean as a line over the cumulative IC as an area; `chart=False` without; `over="90d"` the rolling mean's window, default 30d) |
+| `res.per_bar`, `res.pooled` | Spearman across symbols per bar; over all (bar, row) pairs at once, with n |

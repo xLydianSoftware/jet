@@ -140,7 +140,7 @@ read it.
   its own grid), `U.days_until(frame, on=, by="symbol")`.
 - Research only (a chain reading them raises): `x.forward("10d")`, `x.forward("1d", after="9d")` (the return ahead);
   `f.ic(r)(data)`, `f.ic([r1, r2])(data)`, `iff(s, f).ic(r)(data)`, giving
-  `.summary(over="30d")` (and its chart; `over` the window of its rolling mean), `.per_bar`, `.monthly`, `.pooled` (`jet.ic`).
+  `.summary(over="30d")` (and its chart; `over` the window of its rolling mean), `.per_bar`, `.pooled` (`jet.ic`).
 
 ### Times (`jet.schedules`)
 

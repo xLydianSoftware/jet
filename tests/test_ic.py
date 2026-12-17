@@ -74,7 +74,7 @@ class TestIC:
         want = self.spearman_per_bar(F, self.r(self.data))
         np.testing.assert_allclose(res.per_bar.iloc[:, 0].to_numpy(), want.to_numpy(), rtol=1e-12, equal_nan=True)
 
-    def test_pooled_and_monthly(self):
+    def test_pooled(self):
         from scipy import stats
 
         res = self.f.ic(self.r)(self.data)
@@ -83,10 +83,6 @@ class TestIC:
         F, R = F[ok], R[ok]
         assert res.pooled.iloc[0]["ic"] == pytest.approx(stats.spearmanr(F, R).statistic, rel=1e-12)
         assert res.pooled.iloc[0]["n"] == len(F)
-        months = F.index.get_level_values(0).to_period("M")
-        want = {m: stats.spearmanr(F[months == m], R[months == m]).statistic for m in months.unique()}
-        assert len(want) == 3
-        np.testing.assert_allclose(res.monthly.iloc[:, 0].to_numpy(), [want[m] for m in res.monthly.index], rtol=1e-12)
 
     def test_summary(self):
         res = self.f.ic(self.r)(self.data)
@@ -102,7 +98,6 @@ class TestIC:
         assert row["t"] == pytest.approx(mean / std * np.sqrt(n), rel=1e-12)
         assert row["nw_t"] == pytest.approx(mean / np.sqrt(s / n), rel=1e-12)
         assert row["pooled_ic"] == res.pooled.iloc[0]["ic"] and row["pooled_n"] == res.pooled.iloc[0]["n"]
-        assert row["months_positive"] == pytest.approx((res.monthly.iloc[:, 0] > 0).mean())
 
     def test_several_targets_one_column_each(self):
         res = self.f.ic([self.r, U.close.forward("1h", after="1h")])(self.data)
