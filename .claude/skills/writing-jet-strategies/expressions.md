@@ -108,3 +108,16 @@ code). `position.open_price`, `position.avg_price`, `position.qty`, `position.ag
 
 `x(data)`: a table of bars by symbol as a run computes it (NaN outside the rows of the set it is read off).
 `x(data, at="@00:00:01")`: as the decision at that time just after each bar's open reads it.
+
+## IC of a value (research only)
+
+A chain whose expressions read `forward` raises; `ic` is not an expression, it is called on data.
+
+| Spelling | Value |
+|---|---|
+| `x.forward("10d")` | x 10 days later over x now, minus 1 (NaN over the last 10 days of the data) |
+| `x.forward("1d", after="9d")` | from day 9 to day 10: the daily buckets of a 10-day return |
+| `f.ic(r)(data)`, `f.ic([r1, r2])(data)` | IC of f against each target, one column each |
+| `iff(s, f).ic(r)(data)` | only where the trigger s holds (NaN are not observations) |
+| `res.summary()` | per target: mean, std, ir, t, nw_t (Newey-West, lag = forward bars - 1), n, pooled_ic, pooled_n, months_positive; draws the chart (`chart=False` without; `over="90d"` the rolling mean's window, default 30d) |
+| `res.per_bar`, `res.monthly`, `res.pooled` | Spearman across symbols per bar; over each month's (bar, row) pairs; over all of them, with n |

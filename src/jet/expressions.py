@@ -217,6 +217,23 @@ class Expr:
             raise ValueError(f".at(..., after={after!r}): None or 'open'")
         return Held(self, schedule, start, after)
 
+    def forward(self, length: str, after: str | None = None) -> "Expr":
+        """
+        The return ahead, for research (x.ic(...)): the value `after + length` later over its value `after` later,
+        minus 1, on the bar grid (NaN where either is missing). close.forward("10d") is from now to day 10,
+        close.forward("1d", after="9d") from day 9 to day 10. It reads the future, so a chain reading it raises.
+        """
+        return Forward(self, length, after)
+
+    def ic(self, targets: Any) -> Any:
+        """
+        The information coefficient against `targets` (one value or a list, e.g. close.forward("1d")), for research
+        (jet.ic.IC). Called on data: res = f.ic(r)(data), then res.summary(); a trigger: iff(s, f).ic(r).
+        """
+        from jet.ic import IC
+
+        return IC(self, targets)
+
     def ret(self, length: str) -> "Expr":
         """
         Return over `length`: the value over its value `length` earlier, minus 1, e.g. close.ret("24h").
@@ -1008,6 +1025,47 @@ class Lag(Expr):
 
     def __repr__(self) -> str:
         return f"{self.x!r}.lag({self.length!r})"
+
+
+@dataclass(eq=False)
+class Forward(Expr):
+    """
+    The return of a value ahead on the bar grid, for research: x at t + after + length over x at t + after, minus 1.
+    A chain reading it raises (Simulator.evaluation).
+    """
+
+    x: Expr  # - value whose return ahead is taken, e.g. close
+    length: Length  # - time the return is over (a whole number of bars)
+    after: Length | None = None  # - time ahead the return starts at (None: now)
+
+    def __post_init__(self) -> None:
+        self.length = Length.of(self.length)
+        self.after = Length.of(self.after)
+
+    def bars(self, bar_ns: int) -> tuple[int, int]:
+        """
+        Bars ahead of each bar the return starts and ends at.
+        """
+        start = 0 if self.after is None else self.after.bars(bar_ns)
+        return start, start + self.length.bars(bar_ns)
+
+    def evaluate(self, data: Any) -> np.ndarray:
+        v = np.asarray(data.value(self.x), dtype=np.float64)
+        v = np.broadcast_to(v, (v.shape[0] if v.ndim == 2 else 1, data.bars))
+        start, end = self.bars(data.bar_ns)
+        n = v.shape[1]
+        out = np.full(v.shape, np.nan)
+        if end < n:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                out[:, : n - end] = v[:, end:] / v[:, start : n - end + start] - 1.0
+        return out
+
+    def children(self) -> tuple[Expr, ...]:
+        return (self.x,)
+
+    def __repr__(self) -> str:
+        after = "" if self.after is None else f", after={self.after!r}"
+        return f"{self.x!r}.forward({self.length!r}{after})"
 
 
 @dataclass(eq=False)

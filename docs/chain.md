@@ -380,9 +380,37 @@ U >> entry_by(buy, max_entries=1, per="1d") >> exit_by(after("20min") | when(...
 5. Not built from the canvas: FixedRisk sizing of stops (4a, 4b), a `stop(...)` exit at a level for stops,
    `max_leverage=`, at(..., tz=), `.at(..., after=)`.
 
-## Chosen, not yet agreed
+## IC of a value, research only
 
-1. Variants: `chain.with_(size=...)` (instead of building each variant from shared parts).
+Agreed before building: the spellings `x.forward(length, after=)` and `f.ic(targets)`, the targets being expressions
+(so a return ahead other than over a time works too, and `ic` takes no horizons), the trigger as `iff(s, f).ic(r)`,
+and both ICs (across symbols per bar, and over all observations at once).
+
+1. `x.forward(length, after=None)`: x at t + after + length over x at t + after, minus 1, on the bar grid, the times
+   converted to bars as `lag` converts its length. `close.forward("10d")` is from now to day 10;
+   `close.forward("1d", after="9d")` from day 9 to day 10 (daily buckets of a 10-day return). NaN where either bar is
+   missing and over the last after + length bars of the data. It reads the future: a chain whose expressions read it
+   raises `forward(...) looks ahead: it is for research (ic), not a chain` (Simulator.evaluation).
+2. `f.ic(r)` takes one target or a list (one column each, labelled by the target's repr), e.g.
+   `f.ic([close.forward(h) for h in ("1d", "3d")])`. It is not an expression: `res = f.ic(r)(data)`.
+   Observations are the (bar, row) pairs where `f(data)` and `r(data)` both have a value, so the NaN outside a trigger
+   (`iff(s, f)`) and outside f's set are not observations.
+3. `res.per_bar` (bars x targets): per bar, Spearman across the rows (pandas ranks with average ties over the pairs
+   valid in both, then Pearson of the ranks; NaN with fewer than 2 pairs). `res.pooled` (targets x ic, n): Spearman over
+   all observations at once. `res.monthly` (calendar months, UTC, x targets): the same per month.
+4. `res.summary(chart=True, over="30d")`: per target the per-bar IC's mean, std (ddof=1), ir = mean / std, t = ir x sqrt(n),
+   nw_t (Newey-West, Bartlett kernel, population variance, lag = the bars of the longest forward inside the target
+   minus 1, 0 without one), n; pooled_ic, pooled_n, and months_positive, the share of months with IC > 0. The chart
+   draws each target's cumulative per-bar IC, its rolling mean over `over` (agreed spelling, as `over=` in
+   the methods along time; drawn once the window spans `over` from the first IC) and the monthly IC.
+5. Check: tests/test_ic.py. TestForward against pandas `shift(-n)` of the panel, with and without `after`, and the
+   chain raising; TestIC against scipy's spearmanr per bar (with a trigger by `iff`), over the stacked observations
+   and per month, and the summary's statistics written out with numpy.
+
+## Built, then agreed
+
+1. Variants: `chain.replace(size=...)` gives a variant with steps, the tactic or their arguments changed (instead of
+   building each variant from shared parts); the name follows Python's `dataclasses.replace`.
 2. The names inside the steps: `ladder`, `market`, `limit`, `take`, `stop`, `after`, `when`, `by_side`, `fees`,
    `funding`; and `perps`, `top`.
 3. Choices of this implementation, where it differs from the design sketch:
@@ -395,12 +423,11 @@ U >> entry_by(buy, max_entries=1, per="1d") >> exit_by(after("20min") | when(...
    - `perps` takes the venue as Qubx's lookup names it: `perps("BINANCE.UM")`.
    - `top` keeps its arguments: `blacklist=` (the sketch wrote `without=`).
    - `limit(Stagger(...))`, the staggered books, is a tactic the sketch did not have.
-4. `FixedLeverage(leverage, price="close", capital="before_exits")` (proposed for case 6; such a sizing is
-   agreed, this spelling not yet): the size at the bar's close (the quote's mid) instead of the
+4. `FixedLeverage(leverage, price="close", capital="before_exits")` (case 6): the size at the bar's close (the quote's mid) instead of the
    ask / bid, on the equity read before the decision's orders instead of after its closes. The defaults,
    `price="quote"` and `capital="after_exits"`, are Qubx's FixedLeverageSizer. Checked against a Qubx strategy sizing
    itself so (tests/test_sizing_at_close.py; with either default in jet the fills differ).
-5. For case 9's members (2026-12-11), as pandas names them:
+5. For case 9's members, as pandas names them:
    - `min_count=` on `sum / mean / max / min / std / median(over=...)` and on `ewm(halflife=...)`: a window or a
      smoothing with fewer values is NaN (pandas' min_periods). `median(over=...)` along time is new; `median(across=)`
      is as before.
@@ -415,12 +442,15 @@ U >> entry_by(buy, max_entries=1, per="1d") >> exit_by(after("20min") | when(...
    - `expr(data, at="@00:01")`: the value as the decision at that time just after each bar's open reads it (the bar
      before's values, records and sets as of then), a row per decision's bar from the data's second bar to the bar
      after its last. Without `at`, as before: the whole bar's values.
-6. A bar's value (open, high, low, close, volumes) is NaN on a bar where the symbol has no data, as in a pandas panel;
+
+## Chosen, not yet agreed
+
+1. A bar's value (open, high, low, close, volumes) is NaN on a bar where the symbol has no data, as in a pandas panel;
    `x.ffill()` carries the last one. The funding rate and the market cap hold their last record. Until 2026-12-11 jet
    carried every field's last value over such bars. Without the carry
    no reference run moves (the parity runs and cases 1, 2, 3, 6), and case 9's weights equal its reference's
    (tests/test_no_bar.py).
-7. `P.select(n, by, join=, stay=, stay_to=, distinct=, over="60d", residual=True, after="30d", returns=,
+2. `P.select(n, by, join=, stay=, stay_to=, distinct=, over="60d", residual=True, after="30d", returns=,
    read_at="@00:01")` (a selector separate from `top`, with filters given by the user): a dated set chosen day by day from P's rows, as case 9's reference
    chooses its universe. Each decision ranks the rows by `by`, largest first, among those passing `join` (or `stay`
    for a row held the day before); with `distinct`, a row among the first 3n whose correlation of returns over `over`
@@ -429,7 +459,7 @@ U >> entry_by(buy, max_entries=1, per="1d") >> exit_by(after("20min") | when(...
    Values are read as the decision at `read_at` reads them (the bar before's). `rule.on(data)` gives the members
    chosen on `data` as a dated set, to trade on other data (case 9 chooses across every perp and loads the fields of
    the ones ever chosen). Case 9: equal to its reference's choice on all 2,934 days (tests/test_select.py).
-8. A set inside an expression as a condition, `iff(S, x)`, is not a set the expression's values are read off or
+3. A set inside an expression as a condition, `iff(S, x)`, is not a set the expression's values are read off or
    ranked across: `iff(S, x).rank(across="symbols")` ranks across x's set (tests/test_methods.py
    TestSetAsCondition).
 
@@ -555,8 +585,8 @@ books = entry_by(limit(Stagger(books=3, leverage=signal, flat_within=0.05, of_la
 
 ## Variants and reading a chain
 
-1. `chain.with_(size=0.004)` replaces an argument of the one step or tactic that has it, e.g. `with_(max_entries=5)`,
-   `with_(target=cross * InverseVolatility(0.15))`. `chain.with_(top=top(...))` or `with_(ladder=ladder(...))` replaces
+1. `chain.replace(size=0.004)` replaces an argument of the one step or tactic that has it, e.g. `replace(max_entries=5)`,
+   `replace(target=cross * InverseVolatility(0.15))`. `chain.replace(top=top(...))` or `replace(ladder=ladder(...))` replaces
    a step or the tactic by its name. An argument two of them have raises an error asking for the name.
 2. The steps not changed are the same objects, so a variant and its chain share their values: run together, an
    indicator they both read is computed once.
@@ -566,7 +596,7 @@ books = entry_by(limit(Stagger(books=3, leverage=signal, flat_within=0.05, of_la
 
 ```python
 rsi = ta.rsi(universe.close, 14)
-deeper = rsi_ladder.with_(size=rsi_ladder.size * Buckets(rsi, among=rsi_ladder.entries, over="60d", at=(0.5,), values=(1.5, 1.0)))
+deeper = rsi_ladder.replace(size=rsi_ladder.size * Buckets(rsi, among=rsi_ladder.entries, over="60d", at=(0.5,), values=(1.5, 1.0)))
 runs = simulate(data, base=rsi_ladder, deeper=deeper, start="2023-01-02", capital=100_000, warmup="1d")
 runs.tearsheet()  # - and runs.monthly_returns_table(), runs.pnl_by_symbols(), runs.to_qubx(), runs["base"].fills
 ```
