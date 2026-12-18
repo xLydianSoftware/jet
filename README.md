@@ -123,7 +123,7 @@ read it.
 - Values: numbers, `Array(...)`, `+ - * / **`, `< <= > >= == !=`, `& | ~`, `iff(cond, a, b=nan)`. Expressions are
   kept in dicts and sets by identity.
 - Along time, per row: `x.lag(...)`, `x.ret(...)`, `x.diff(...)`, `x.sum / mean / count / max / min / std("1d")`,
-  `x.quantile(q, over="30d")`, `x.ewm(span= / alpha= / halflife=)` (`.std()` on a halflife one), `x.ffill()`,
+  `x.zscore(over="30d")` (rolling z-score: `(x - x.mean(over)) / x.std(over)`), `x.quantile(q, over="30d")`, `x.ewm(span= / alpha= / halflife=)` (`.std()` on a halflife one), `x.ffill()`,
   `x.fillna(value)`, `x.clip(lower, upper)`, `x.true_within(...)`, `x.between_time("09:30", "16:00", tz=...)`.
 - Per value: `x.log()`, `x.ceil()`, `x.notna()`, `x.isna()`, `x.isin([...])`.
 - Across the set's rows at each bar: `x.rank(across="symbols", desc=, method=, pct=)`,
@@ -140,7 +140,51 @@ read it.
   its own grid), `U.days_until(frame, on=, by="symbol")`.
 - Research only (a chain reading them raises): `x.forward("10d")`, `x.forward("1d", after="9d")` (the return ahead);
   `f.ic(r)(data)`, `f.ic([r1, r2])(data)`, `iff(s, f).ic(r)(data)`, giving
-  `.summary(over="30d")` (and its chart; `over` the window of its rolling mean), `.per_bar`, `.pooled` (`jet.ic`).
+  `f.ic(r, over="90d")`, `f.ic(r, aggregate="mean")`, `f.ic(r, across="symbols")`, giving `.summary()` (and its
+  chart), `.rolling_ic`, `.cross_sectional_ic`, `.pooled` (`jet.ic`; described below).
+
+### IC of a value (`jet.ic`), research only
+
+`f.ic(r)(data)` measures how well a value `f` (a feature, an indicator) ranks a target `r`, usually a return ahead
+written with `forward`. An observation is a (bar, symbol) pair where both `f` and `r` have a value; `iff(s, f)` limits
+them to the bars where `s` holds. Several targets, `f.ic([r1, r2])`, give one column or row each, labelled by name
+("1d", "1d after 1d"; the repr when two targets share a name). Two ways to rank:
+
+```python
+c = U.close
+f, targets = -c.ret("1d"), [c.forward("1d"), c.forward("1d", after="1d")]
+f.ic(targets)(data).summary()                          # - per symbol along time
+f.ic(targets, over="90d")(data).summary()              # - and its IC over the last 90 days at each bar, as charts
+f.ic(targets, aggregate="mean")(data).summary()        # - the mean across symbols per target
+f.ic(targets, min_count=30)(data).summary()            # - an IC from fewer than 30 pairs is NaN
+f.ic(targets, across="symbols")(data).summary()        # - across symbols at each bar
+```
+
+Along time (`across=None`, the default), per symbol:
+
+- `summary()` gives a row per (symbol, target): `ic`, the Spearman correlation of that symbol's `f` and `r` over its
+  bars (rows without one are left out; all rows, with `n`, in `res.time_series_ic`); `n`; `t` and `nw_t` (the t with a
+  Newey-West standard error, lag = the bars of the return ahead minus 1, because neighbouring bars' returns overlap),
+  both of the mean of the products of the standardized ranks, which is the ic. With `aggregate="mean"`: per target
+  the mean ic across symbols and the number of symbols.
+- `over="90d"`: `res.rolling_ic` (bars x (symbol, target)), at each bar the Spearman correlation over the last 90 days.
+- The chart: a heatmap of ic by symbol and target; with `over`, a plot per symbol with a line per target.
+
+Across symbols (`across="symbols"`), at each bar:
+
+- `res.cross_sectional_ic` (bars x targets): at each bar, the Spearman correlation across the symbols of the set:
+  rank the symbols by `f`, rank them by `r`, correlate the two rankings. One number per bar, a series over time; NaN at
+  a bar with fewer than 2 symbols having both values (a warning when no bar has 2).
+- `summary(over="30d")` per target, from the cross-sectional IC over its `n` bars: `mean`, `std`, `ir` = mean / std,
+  `t` = ir x sqrt(n), `nw_t`; then `pooled_ic`, `pooled_n`.
+- The chart: with two targets or more, the mean cross-sectional IC of each target as a bar with its t above; then per
+  target its cumulative sum (shaded area, right axis; its slope is the mean IC) and its rolling mean over `over`
+  (line, left axis).
+
+In both, `res.pooled` (targets x `ic`, `n`) is one Spearman correlation over all observations at once, and their count.
+`min_count=` (default 2) is the fewest pairs any of these ICs is computed from: a symbol's bars along time, a rolling
+window's bars, a bar's symbols across symbols. A symbol in the set for a few days otherwise gets an IC of ±1 from 2
+pairs.
 
 ### Times (`jet.schedules`)
 
@@ -234,6 +278,12 @@ data = load(universe=U, timeframe="1h", funding=True, storage="<bars and funding
   `summary()`. A Result shows its period, return, CAGR, Sharpe and max drawdown (as `tearsheet()` has them), fills,
   fees and funding. Their portfolio log has a row every 5 minutes, as Qubx's simulate logs, or one per bar on bars
   longer than that (`to_qubx(freq=...)` for another).
+- `tearsheet(show_leverage=False, account_commissions=True, **options)`: `show_leverage` adds the leverage plot
+  (Qubx's `plot_leverage`), `account_commissions=False` leaves the commissions in the P&L (Qubx's
+  `account_transactions`); other options go to Qubx's tearsheet as they are. A run's tearsheet is followed by a
+  table by symbol (`Result.by_symbol`): Gain % (of the starting capital), Volume % (of the traded notional), Bps/volume
+  (P&L before commissions over the symbol's notional, x 1e4), N trades; a column per symbol, largest gain first,
+  symbols with a gain of 0 left out.
 - Positions are valued at each of the four prices Qubx makes per bar, at Qubx's times (on daily bars 00:05:00.1,
   11:00, 13:00, 23:54:59.9).
 - `expr(data)`: an expression on loaded data as a run reads it, a table of bars by symbol, e.g.

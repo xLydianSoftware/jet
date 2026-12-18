@@ -163,9 +163,10 @@ def update(ex, v, bars, state, rules, prices, c, k, u, on_fill):
 
 # - not cached: numba cannot cache a function that takes jitted functions (the tactic's)
 @njit
-def change_universe(ex, v, bars, state, rules, k, u, warmup, joined, close_leaving, t_change, on_join, on_leave):
+def change_universe(ex, v, bars, state, rules, k, row, u, warmup, joined, close_leaving, t_change, on_join, on_leave):
     """
-    Applies bar k's universe, as Qubx's set_universe does.
+    Applies the universe of bar `row` (k, or k - 1 for a change after that bar's last update) before update u of bar k,
+    as Qubx's set_universe does.
 
       1. Symbols join. Their data comes from their first update from now on.
       2. A symbol asked to leave goes now when flat. With a position: with `close_leaving`, its orders are cancelled
@@ -181,7 +182,7 @@ def change_universe(ex, v, bars, state, rules, k, u, warmup, joined, close_leavi
     n_joined, n_left = 0, 0
     for c in range(len(ex.member)):
         joined[c] = 0
-        if rules.universe[k, c] == 1 and ex.member[c] == 0:
+        if rules.universe[row, c] == 1 and ex.member[c] == 0:
             ex.member[c] = 1
             ex.leaving[c] = 0
             live = first_update(bars, c, k, u)
@@ -202,7 +203,7 @@ def change_universe(ex, v, bars, state, rules, k, u, warmup, joined, close_leavi
         if joined[c] == 1:
             ex.next_time[c] = first_update(bars, c, k, u)
     for c in range(len(ex.member)):
-        want = rules.universe[k, c] == 1
+        want = rules.universe[row, c] == 1
         if want:
             ex.leaving[c] = 0
         elif ex.member[c] == 1 and ex.leaving[c] == 0:
@@ -277,6 +278,10 @@ def run(ex, v, bars, funding, state, rules, universe_slot, universe_at, changes,
     member, order, n_order, next_time, reordered = ex.member, ex.order, ex.n_order, ex.next_time, ex.reordered
     open_orders, qty, last, bid_, ask_, mark = ex.open_orders, ex.qty, ex.last, ex.bid, ex.ask, ex.mark
     stops, buy_max, sell_min, half_tick = ex.stops, ex.buy_max, ex.sell_min, v.half_tick
+    # - a change after the bar's last update (on daily bars at 23:59:59, after 23:54:59.9) runs at the next bar's first
+    # - update, as a Qubx scheduled event runs at the first update at or after its time; at boot the universe of the bar
+    # - before the first, the one known then
+    after_last = universe_slot == 4
     for k in range(bars.first, n_bars):
         if transfer_every > 0 and b_time[k] % transfer_every == 0:
             # - the transfers between accounts, scheduled at the bar's open, before the bar's funding records and decisions
@@ -289,15 +294,19 @@ def run(ex, v, bars, funding, state, rules, universe_slot, universe_at, changes,
             prices[c, 2] = h if rising else lo
             prices[c, 3] = cl
         # - a universe change before the bar's first update and not after its open decision runs before that decision
+        row = k - 1 if after_last and k > 0 else k
         change_first = (
-            open_on[k] and k > bars.first and universe_slot == 0 and universe_at <= open_at and changes[k]
-        ) and wants_change(ex, rules.universe, k)
+            open_on[k]
+            and k > bars.first
+            and ((universe_slot == 0 and universe_at <= open_at and changes[k]) or (after_last and changes[row]))
+        ) and wants_change(ex, rules.universe, row)
+        # - the change's own time: for one after the last update, in the bar before
+        t_change = (b_time[row] if after_last else b_time[k]) + universe_at
         if open_on[k] and k > 0:
             # - an open decision: after the funding records before its time, before the bar's first update. An update
             # - already handed out by the last decision is at or after its time, so it runs at once.
             t_open = b_time[k] + open_at
             if change_first:
-                t_change = b_time[k] + universe_at
                 while fi < len(f_bar) and (f_bar[fi] < k or (f_bar[fi] == k and f_time[fi] < t_change)):
                     c = f_symbol[fi]
                     if f_bar[fi] == k and member[c] == 1:
@@ -305,7 +314,7 @@ def run(ex, v, bars, funding, state, rules, universe_slot, universe_at, changes,
                     fi += 1
                 if ex.popped[0] < 0:
                     hand_out(ex, bars, f_bar, f_time, f_symbol, fi, k, t_change)
-                change_universe(ex, v, bars, state, rules, k, 0, warmup, joined, close_leaving, t_change, on_join, on_leave)  # fmt: skip
+                change_universe(ex, v, bars, state, rules, k, row, 0, warmup, joined, close_leaving, t_change, on_join, on_leave)  # fmt: skip
             while fi < len(f_bar) and (f_bar[fi] < k or (f_bar[fi] == k and f_time[fi] < t_open)):
                 c = f_symbol[fi]
                 if f_bar[fi] == k and member[c] == 1:
@@ -322,13 +331,14 @@ def run(ex, v, bars, funding, state, rules, universe_slot, universe_at, changes,
             # - this bar's funding records before its update u, each at its own time and at the quote standing then
             fi = charge_until(ex, f_bar, f_time, f_symbol, f_rate, fi, k, t_slot)
             # - the first universe applies at the first record (Qubx's fit at boot), later ones at `universe_slot`
-            if (u == universe_slot or (k == bars.first and u == 0)) and (k == bars.first or changes[k]) and not change_first and wants_change(ex, rules.universe, k):  # fmt: skip
+            slot = 0 if after_last else universe_slot
+            if (u == slot or (k == bars.first and u == 0)) and (k == bars.first or changes[row]) and not change_first and wants_change(ex, rules.universe, row):  # fmt: skip
                 x = pop_next(ex)
                 if x >= 0 and ex.next_time[x] == t_slot:
                     ex.next_time[x] = next_update(bars, x, k, u)
                     ex.popped[0] = x
                     ex.popped_time[0] = t_slot
-                change_universe(ex, v, bars, state, rules, k, u, warmup, joined, close_leaving, b_time[k] + universe_at, on_join, on_leave)  # fmt: skip
+                change_universe(ex, v, bars, state, rules, k, row, u, warmup, joined, close_leaving, t_change, on_join, on_leave)  # fmt: skip
             x = ex.popped[0]
             if x >= 0 and ex.popped_time[0] == t_slot:
                 ex.popped[0] = -1
@@ -393,7 +403,7 @@ class RunInputs:
     rules: Any  # - the tactic's rules (LadderRules, MarketRules, LimitRules)
     capital: Any  # - starting cash: one amount, or one per account
     start_symbols: np.ndarray  # - symbols in the universe before its first change (Qubx's simulate(instruments=...))
-    universe_slot: int  # - index (0-3) of the bar update before which a universe change applies
+    universe_slot: int  # - index (0-3) of the bar update before which a universe change applies; 4: after the bar's last update, so before the next bar's first
     universe_at: int  # - time into the bar (ns) of a universe change
     universe_changes: np.ndarray  # - 1 for bars whose universe differs from the previous bar's
     warmup: int  # - history (ns) loaded for a symbol joining the universe

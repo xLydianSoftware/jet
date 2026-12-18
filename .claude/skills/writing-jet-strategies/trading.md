@@ -93,4 +93,6 @@ price, fee, taker, tag, level), `run.equity`, `run.transfers`, `run.figures()`, 
 `run.monthly_returns_table()`, `run.pnl_by_symbols()`, `run.summary()`, `run.to_qubx(freq="1h")` (a Qubx
 TradingSessionResult; its log has a row every 5 minutes, or one per bar on longer bars, unless `freq=` is given).
 `runs["a"]`, `runs[0]`, `runs.tearsheet()` over all. Separate runs side by side: `(run_a + run_b).tearsheet()` (Results,
-named "0", "1" by position; `runs + run` adds one).
+named "0", "1" by position; `runs + run` adds one). `tearsheet(show_leverage=True, account_commissions=False)`: the
+leverage plot, the P&L before commissions (Qubx's plot_leverage / account_transactions). A run's tearsheet is
+followed by a table by symbol: Gain %, Volume %, Bps/volume, N trades (`Result.by_symbol(run.to_qubx())` gives it).

@@ -391,24 +391,112 @@ and both ICs (across symbols per bar, and over all observations at once).
    `close.forward("1d", after="9d")` from day 9 to day 10 (daily buckets of a 10-day return). NaN where either bar is
    missing and over the last after + length bars of the data. It reads the future: a chain whose expressions read it
    raises `forward(...) looks ahead: it is for research (ic), not a chain` (Simulator.evaluation).
-2. `f.ic(r)` takes one target or a list (one column each, labelled by the target's repr), e.g.
+2. `f.ic(r)` takes one target or a list (one column or row each, labelled by the target's name as on the chart, "2h",
+   "1d after 9d", or by its repr when two targets share a name), e.g.
    `f.ic([close.forward(h) for h in ("1d", "3d")])`. It is not an expression: `res = f.ic(r)(data)`.
    Observations are the (bar, row) pairs where `f(data)` and `r(data)` both have a value, so the NaN outside a trigger
    (`iff(s, f)`) and outside f's set are not observations.
-3. `res.per_bar` (bars x targets): per bar, Spearman across the rows (pandas ranks with average ties over the pairs
-   valid in both, then Pearson of the ranks; NaN with fewer than 2 pairs). `res.pooled` (targets x ic, n): Spearman over
-   all observations at once. A monthly IC (Spearman over each month's observations) was built and removed; the
-   chart shows the IC by target instead.
-4. `res.summary(chart=True, over="30d")`: per target the per-bar IC's mean, std (ddof=1), ir = mean / std, t = ir x sqrt(n),
-   nw_t (Newey-West, Bartlett kernel, population variance, lag = the bars of the longest forward inside the target
-   minus 1, 0 without one), n; pooled_ic, pooled_n. The chart draws the mean per-bar IC of each target as bars with
-   its t above (as xfactor's "mean rank-ic by horizon"; a return ahead named by its length, "2h", "1d after 9d"),
-   then a plot per target: the per-bar IC's rolling mean over `over` as a line (agreed spelling, as `over=` in the
-   methods along time; drawn once the window spans `over` from the first IC) over its cumulative sum as a shaded
-   area, on its own right axis with 0 at the same height.
+3. `res.cross_sectional_ic` (bars x targets; agreed spelling, was `per_bar`): at each bar, Spearman across the rows
+   (pandas ranks with average ties over the pairs valid in both, then Pearson of the ranks; NaN with fewer than 2
+   pairs), a series over time. `res.pooled` (targets x ic, n): Spearman over all observations at once; with one
+   symbol it is the Spearman over time of that symbol's pairs, and the cross-sectional IC has no values. A monthly IC
+   (Spearman over each month's observations) was built and removed; the chart shows the IC by target instead.
+4. `res.summary(chart=True, over="30d")`: per target the cross-sectional IC's mean, std (ddof=1), ir = mean / std,
+   t = ir x sqrt(n), nw_t (Newey-West, Bartlett kernel, population variance, lag = the bars of the longest forward
+   inside the target minus 1, 0 without one), n; pooled_ic, pooled_n. The chart draws the mean cross-sectional IC of
+   each target as bars with its t above (as xfactor's "mean rank-ic by horizon"; a return ahead named by its length,
+   "2h", "1d after 9d"), then a plot per target: the cross-sectional IC's rolling mean over `over` as a line (agreed
+   spelling, as `over=` in the methods along time; drawn once the window spans `over` from the first IC) over its
+   cumulative sum as a shaded area, on its own right axis with 0 at the same height. The bars are drawn only with two
+   targets or more; each target's plot is titled by its name, mean IC and t, two plots in a row (one target, or an
+   odd last one: the whole row). Colours come from the current matplotlib style (the notebook's dark or light theme).
 5. Check: tests/test_ic.py. TestForward against pandas `shift(-n)` of the panel, with and without `after`, and the
    chain raising; TestIC against scipy's spearmanr per bar (with a trigger by `iff`) and over the stacked
    observations, and the summary's statistics written out with numpy.
+
+Points 3-4 are `across="symbols"`. Agreed after (one symbol gave nothing to rank): `f.ic(r, across=None | "symbols",
+over=None, aggregate=None)`, `across=None` (per symbol along time, as `across=None` means per row in the other
+methods) the default, `across="symbols"` the cross-sectional IC above, warning when no bar has 2 symbols; the rolling
+window in `ic(..., over=)`; t and nw_t as below; `aggregate="mean"` the mean only.
+
+6. `f.ic(r)(data).summary()`: per (symbol, target), symbol by symbol, `ic` = Spearman over that symbol's pairs in
+   time order, `n`, `t`, `nw_t`. With z = the product of the two ranks (pandas, average ties), each less its mean and
+   over its population std, ic is the mean of z; t = mean / (std(z, ddof=1) / sqrt(n)); nw_t the same with the
+   Newey-West standard error over lag = the bars of the return ahead minus 1 (IC.along_time).
+7. `f.ic(r, over="90d")`: `res.rolling_ic` (bars x (symbol, target)), at each bar Spearman over the pairs of the last
+   `over` of bars, from the bar where the window first spans `over` from the symbol's first pair; NaN with fewer than
+   2 pairs (IC.rolling_spearman, numba). The chart adds a plot per symbol, a line per target.
+8. `f.ic(r, aggregate="mean")`: summary per target, `ic` the mean across the symbols that have one, `symbols` their
+   count; no t (the symbols' returns move together, so a t across them would treat them as independent).
+9. `ic(across="symbols", over=...)` or `aggregate=` raises (the cross-sectional chart's window is
+   `res.summary(over=...)`); along time `summary(over=...)` raises (the window is `ic(..., over=)`).
+10. The chart along time: a heatmap of ic per symbol (rows) and target (columns), its own figure with cells of
+    about 0.5 x 0.3 inch, each with its value; symbols ordered by the sum of their ic over the targets, largest on
+    top (Dmitry's request), a symbol without an ic left out (it stays in the table); target names above and below.
+    The rolling plots, with `over`, are a second figure in the same order, with one legend for the figure; past 4
+    targets their lines step along one colour scale in the targets' order ("cool" on dark, "viridis" on light,
+    ICResult.target_colors). Target names go above the heatmap, and below it too past 25 symbols. A character of a
+    symbol's name that no installed font draws (Chinese names, without a CJK font) is written "?"; an installed CJK
+    font is used as a fallback. Chart titles are green (`ICResult.title_color`), dates written by matplotlib's
+    ConciseDateFormatter.
+11. Check: tests/test_ic.py TestICAlongTime: ic against scipy's spearmanr per symbol (with a trigger), t and nw_t
+    written out from scipy's ranks, the rolling IC against spearmanr over each window, the mean across symbols; the
+    warning and the errors in TestIC.
+
+12. `ic(..., min_count=)` (agreed: a symbol in the set for 2 days gave an IC of 1.000 over 2 pairs): every IC
+    from fewer than `min_count` pairs is NaN, with `n` still counted: a symbol's pairs along time (ic, t, nw_t), the
+    pairs in a rolling window, a bar's symbols across symbols, the pooled observations. None: 2, the fewest a
+    correlation takes; below 2 raises. A row without an ic is left out of `summary()` (Dmitry: no tables with NaN),
+    the heatmap and the mean across symbols; `res.time_series_ic` keeps every row with its n. Check: TestICAlongTime `test_min_count_*` against scipy's spearmanr with the same minimum.
+
+Chosen, not yet agreed: the names `res.time_series_ic` ((symbol, target) x ic, n, t, nw_t; what summary() gives along
+time) and `res.rolling_ic`; labels by name instead of repr (from the sketch of the table, `symb1 | h1`); the heatmap's
+colours (RdYlGn, symmetric around 0).
+
+## Rolling z-score along time
+
+Agreed spelling (requested as written): `x.zscore(over=<length>, min_count=None)`, `over` required (no default;
+`over=None` raises). The rolling z-score per row, `(x - x.mean(over, min_count=)) / x.std(over, min_count=)`
+(pandas' rolling mean and std, ddof=1), e.g. `-ta.macd(c, 6, 18).zscore(over="30d")`. NaN where the window holds fewer than `min_count` values (default 1, so the
+first value's std is NaN); a std of 0 gives what the division gives. It is built from `mean` and `std`, so over run
+values it raises as they do. Qubx's `ta.zscore(x, period, smoother=)` stays the indicator over a number of bars.
+Check: tests/test_methods.py `test_zscore_as_pandas`, against pandas' rolling mean and std with and without
+`min_count`.
+
+## A universe changing after the bar's last update
+
+Bug found on a daily universe held at "1d" (Dmitry: `portfolio >> ...` traded 8 symbols in five years): a schedule
+falling after the bar's last price update (daily updates end at 23:54:59.9, "1d" fires at 23:59:59) gave
+`universe_slot` 4, and the engine applies a change only at slots 0-3 or at the first bar, so the universe never changed
+after the first bar, silently. Agreed fix (Dmitry: "apply change at next bar's first update"): with `universe_slot` 4,
+the change of bar k runs at bar k + 1 before its first update, at its own time (bar k + 23:59:59), before an open
+decision of bar k + 1 and after a decision at bar k's last second; at boot such a universe is the bar before the
+first's, the one known then (jet.engine.core.change_universe takes the universe's row apart from the bar). Checked
+against Qubx: tests/test_universe_after_last_update.py, daily bars, the universe each day the symbols that rose,
+set at 23:59:59, decisions at 00:01 and at 23:59:59, fills equal (before the fix: 55 jet fills, 153 Qubx). The test
+compares up to the data's last bar: jet's run ends at its open, the panel's Qubx run at its end. On the 1d data:
+`cond.at("1d")` as a chain's universe trades 392 symbols (was 8).
+
+## Tearsheet options
+
+Agreed spelling (requested as written): `res.tearsheet(show_leverage=False, account_commissions=True, **options)` on a
+Result and on Results, passed to Qubx's `tearsheet` under its own names: `show_leverage` as `plot_leverage` (the
+leverage plot), `account_commissions` as `account_transactions` (the cumulative commissions taken off the P&L,
+qubx/core/metrics.py); the defaults are Qubx's. Other options go through as they are. Checked on a two-symbol run
+with fees: gain -8,348.27 with commissions, -5,165.33 without, apart by its 3,182.95 of fees; `show_leverage=True`
+adds the leverage axes (2 to 3).
+
+A run's tearsheet adds a table by symbol (requested: rows Gain %, Volume %, Bps/volume, N trades, a column per
+symbol; symbols with a gain of 0 left out): from the Qubx session the tearsheet reads, Gain % = the symbol's `_PnL`
+less its `_Commissions` (with `account_commissions`) as a percentage of the starting capital (agreed after a share of
+a negative total gain showed a losing symbol positive; the symbols' sum is the tearsheet's Gain, checked: -99,994.37
+both on a 1d run; `_PnL` holds funding); Volume % from Qubx's traded_notional; Bps/volume = the symbol's `_PnL` before
+commissions x 1e4 over its notional (Qubx's bps_volume); N trades its executions. Columns largest gain first.
+`tearsheet()` still returns Qubx's table; the table by symbol is shown after the cell's output (IPython's
+post_run_cell, once), printed outside IPython. Chosen, not
+yet agreed: the name `Result.by_symbol(session, account_commissions=True)`; a run of several (Results) has none.
+Check: tests/test_results.py `test_by_symbol_against_the_fills_and_the_tearsheet` (volume and count from jet's fills,
+the sums against the tearsheet's Gain, Execs and Bps volume, a symbol never traded left out).
 
 ## Built, then agreed
 

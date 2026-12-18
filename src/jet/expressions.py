@@ -225,14 +225,17 @@ class Expr:
         """
         return Forward(self, length, after)
 
-    def ic(self, targets: Any) -> Any:
+    def ic(self, targets: Any, across: str | None = None, over: str | None = None, aggregate: str | None = None, min_count: int | None = None) -> Any:  # fmt: skip
         """
         The information coefficient against `targets` (one value or a list, e.g. close.forward("1d")), for research
-        (jet.ic.IC). Called on data: res = f.ic(r)(data), then res.summary(); a trigger: iff(s, f).ic(r).
+        (jet.ic.IC): per symbol along time (across=None; over="90d" adds a rolling IC, aggregate="mean" the mean across
+        symbols), or at each bar across the set's symbols (across="symbols"); an IC from fewer than `min_count` pairs
+        is NaN (min_count=30: a symbol needs 30 bars). Called on data: res = f.ic(r)(data), then res.summary(); a
+        trigger: iff(s, f).ic(r).
         """
         from jet.ic import IC
 
-        return IC(self, targets)
+        return IC(self, targets, across, over, aggregate, min_count)
 
     def ret(self, length: str) -> "Expr":
         """
@@ -339,6 +342,17 @@ class Expr:
         from jet.methods import Aggregate
 
         return Aggregate(self, "std", over, across, min_count)
+
+    def zscore(self, over: str, min_count: int | None = None) -> "Expr":
+        """
+        Rolling z-score along time per row: the value less its mean over the last `over`, over their std (pandas',
+        ddof=1), i.e. (x - x.mean(over)) / x.std(over), e.g. zscore("30d"). NaN where the window holds fewer than
+        `min_count` values (pandas' min_periods; default 1, which leaves the first value's std NaN); a std of 0 gives
+        what the division gives. Qubx's ta.zscore(x, period) is the indicator over a number of bars.
+        """
+        if over is None:
+            raise ValueError('zscore(...) takes its window: zscore(over="30d")')
+        return (self - self.mean(over, min_count=min_count)) / self.std(over, min_count=min_count)
 
     def ewm(self, span: float | None = None, alpha: float | None = None, start: float = np.nan, halflife: Any = None, min_count: int = 0) -> "Expr":  # fmt: skip
         """
