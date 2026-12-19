@@ -79,7 +79,7 @@ class TestFields:
         assert np.isnan(vol[1]).all()
 
     def test_total_volume_without_its_table_raises(self):
-        with pytest.raises(ValueError, match="total_volume reads the coins' total volumes: load\\(..., caps=True, aux=<storage>\\)"):  # fmt: skip
+        with pytest.raises(ValueError, match="total_volume, the coins' total volumes, is not in this data: it was loaded without caps=True"):  # fmt: skip
             evaluated().value(U.total_volume)
 
     def test_quote_volume_off_the_bars(self):

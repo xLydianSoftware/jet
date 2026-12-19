@@ -19,7 +19,7 @@ import pyarrow.parquet as pq
 
 from jet.chain import Chain
 from jet.data import Funding, MarketData
-from jet.expressions import Bars, Expr
+from jet.expressions import Bars, Column, Expr
 from jet.lengths import Length
 from jet.sets import Instruments
 from jet.universe import Top
@@ -147,6 +147,15 @@ class Loader:
                 if universe is None:
                     raise ValueError("load(universe=chain): the chain has no universe. Give load(..., symbols=...) instead")  # fmt: skip
                 self.universe = universe
+        if not self.caps and isinstance(self.universe, Expr) and not isinstance(self.universe, Top):
+            # - before anything is read: else the error comes at the first evaluation of the universe, deep in a run
+            reads = sorted({repr(n) for n in self.universe.nodes() if isinstance(n, Column) and n.name in MarketData.COINS})
+            if reads:
+                raise ValueError(
+                    f"the universe reads {', '.join(reads)}: the coins' market caps / total volumes, which load reads only "
+                    f"with caps=True. Give load(..., caps=True, aux=<the storage holding {'.'.join(self.caps_source)}'s "
+                    f"market_cap and total_volume>)"
+                )
         if self.market is None:
             types = Instruments.market_types_in(self.universe) if isinstance(self.universe, Expr) else set()
             self.market = types.pop() if len(types) == 1 else "SWAP"

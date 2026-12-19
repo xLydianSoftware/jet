@@ -394,8 +394,8 @@ class MarketData:
 
     # - fields of the coins' own records -> the aux table holding them and the message when it is not loaded
     COINS = {
-        "capitalization": ("caps", "capitalization reads the market caps: load(..., caps=True, aux=<storage>)"),
-        "total_volume": ("total_volume", "total_volume reads the coins' total volumes: load(..., caps=True, aux=<storage>)"),
+        "capitalization": ("caps", "capitalization, the coins' market caps, is not in this data: it was loaded without caps=True. Load it with load(..., caps=True, aux=<the storage holding the coins' market_cap, COINGECKO.FUNDAMENTAL by default>)"),
+        "total_volume": ("total_volume", "total_volume, the coins' total volumes, is not in this data: it was loaded without caps=True. Load it with load(..., caps=True, aux=<the storage holding the coins' total_volume, COINGECKO.FUNDAMENTAL by default>)"),
     }  # fmt: skip
     COIN_DAYS = 5  # - across coins, a coin counts while its last record is stamped at most this many days before
     SECOND = 1_000_000_000  # - one second in ns

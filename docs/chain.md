@@ -477,6 +477,16 @@ set at 23:59:59, decisions at 00:01 and at 23:59:59, fills equal (before the fix
 compares up to the data's last bar: jet's run ends at its open, the panel's Qubx run at its end. On the 1d data:
 `cond.at("1d")` as a chain's universe trades 392 symbols (was 8).
 
+## A universe reading market caps without caps=True
+
+Asked (Dmitry: a clearer error than "capitalization reads the market caps", which came at the IC's evaluation, deep in
+the stack): `load(universe=...)` refuses, before reading anything, a universe (not a Top, which reads the caps anyway)
+whose expressions read `capitalization` or `total_volume` while `caps=False`, naming each field with the set it is read
+off and the argument to give: `load(..., caps=True, aux=<the storage holding COINGECKO.FUNDAMENTAL's market_cap and
+total_volume>)` (the source from `caps_source`). A value evaluated later on data loaded without them says the field is
+not in the data and how to load it (MarketData.COINS). Check: tests/test_loading.py TestCapsNeeded (refused before any
+read of a storage that fails on every read; accepted with caps=True), tests/test_fields.py.
+
 ## Tearsheet options
 
 Agreed spelling (requested as written): `res.tearsheet(show_leverage=False, account_commissions=True, **options)` on a

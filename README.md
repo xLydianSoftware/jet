@@ -115,7 +115,7 @@ read it.
 | `U.quote_volume` | `quote_volume=True` | |
 | `U.funding_rate`, `U.funding_interval_hours` | `funding=True` | the last payment's rate and hours, held until the next |
 | `U.funding_payment` | `funding=True` | the rate on the bar of each payment, NaN between |
-| `U.capitalization`, `U.total_volume` | `caps=True, aux=...` | per coin, the market cap / the total volume traded (the store's `market_cap` / `total_volume`), the last record stamped before the bar's decision (as Qubx's reader serves them); the row's coins are those Qubx's lookup lists it for (its base, its base without the multiplier: 1000PEPE, PEPE), the larger value read |
+| `U.capitalization`, `U.total_volume` | `caps=True, aux=...` | per coin, the market cap / the total volume traded (the store's `market_cap` / `total_volume`), the last record stamped before the bar's decision (as Qubx's reader serves them); the row's coins are those Qubx's lookup lists it for (its base, its base without the multiplier: 1000PEPE, PEPE), the larger value read; a universe reading them without `caps=True` is refused by `load`, naming the fields |
 | `U.<column>`, e.g. `U.open_interest`, `U.bid_price` | `fields=("open_interest", "bid_price")` | a column of another of the store's tables, by its name there: load finds the table holding it (Qubx's `get_data_types` for a row, each table read over a day); `"table.column"` names the table of a column several hold, e.g. `"quote.bid_price"`; at `fields_timeframe="1m"` on its own 1-minute grid, and `x.at("1h")` brings a value over them to the bars |
 
 ### Expressions and methods (`jet.expressions`, `jet.methods`)

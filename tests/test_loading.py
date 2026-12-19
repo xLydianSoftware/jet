@@ -245,3 +245,29 @@ class TestTableFields:
     def test_a_name_no_table_holds_raises_naming_the_tables_and_their_columns(self) -> None:
         with pytest.raises(ValueError, match="'basis' is in no table.*funding: funding_rate, funding_interval_hours, close"):
             self.load("basis")
+
+
+class TestCapsNeeded:
+    """
+    A universe reading the coins' market caps or total volumes needs load(..., caps=True): load says so before reading.
+    """
+
+    U = exchanges.perps("BINANCE.UM")
+
+    @pytest.mark.parametrize(
+        "universe, fields",
+        [
+            ((U.capitalization >= U.capitalization.quantile(0.5, across="coins")).at("SUN @ 00:00"), ["capitalization"]),
+            (U[U.total_volume.mean("3d") > 1e6].at("1d"), ["total_volume"]),
+        ],
+    )
+    def test_refused_without_caps(self, universe, fields) -> None:
+        with pytest.raises(ValueError, match="caps=True") as e:
+            load(universe=universe, storage=RefusingStorage(), timeframe="1d", start="2024-01-01", stop="2024-02-01")
+        assert all(f".{f}" in str(e.value) for f in fields)
+
+    def test_with_caps_the_check_passes(self) -> None:
+        from jet.loading import Loader
+
+        universe = (self.U.capitalization > 0).at("1d")
+        Loader(universe=universe, storage=RefusingStorage(), caps=True, timeframe="1d", start="2024-01-01", stop="2024-02-01")
