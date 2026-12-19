@@ -3,7 +3,8 @@ Fields of the store's feature tables (load(..., fields=...)): each row covers it
 minute at its open, and is known at the bar's close.
 
   1. A decision in a bar's last second reads the bar before's row.
-  2. A decision just after a bar's open (at(...) before its first update) reads the bar before, the last one finished.
+  2. expr(data) reads every bar whole: a row on its own bar, as the bar's close.
+  3. A decision just after a bar's open (at(...) before its first update) reads the bar before, the last one finished.
 """
 
 import numpy as np
@@ -23,8 +24,15 @@ def daily(days: int = 6) -> MarketData:
 
 class TestFeatureTables:
     def test_a_decision_in_the_bars_last_second_reads_the_bar_before(self) -> None:
+        sim = Simulator(daily(), SimulationSettings(instruments=("BTCUSDT",)))
+        oi = U["BTCUSDT"].open_interest
+        ev = sim.evaluation(entry_by(market(oi * FixedLeverage(1.0))))
+        np.testing.assert_array_equal(np.asarray(ev.value(oi))[0], [np.nan, 10.0, 11.0, 12.0, 13.0, 14.0])
+
+    def test_data_shows_each_row_on_its_own_bar_as_the_close(self) -> None:
+        # - expr(data) reads every bar whole: day k's row with day k's close, as a pandas panel of the store's rows
         got = U["BTCUSDT"].open_interest(daily())
-        np.testing.assert_array_equal(got["BTCUSDT"].to_numpy(), [np.nan, 10.0, 11.0, 12.0, 13.0, 14.0])
+        np.testing.assert_array_equal(got["BTCUSDT"].to_numpy(), [10.0, 11.0, 12.0, 13.0, 14.0, 15.0])
 
     def test_a_decision_after_the_open_reads_the_last_finished_bar(self) -> None:
         data = daily()

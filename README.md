@@ -89,7 +89,7 @@ runs.tearsheet()             # - Qubx's reports (Qubx[viz]): also .monthly_retur
 | `U[dated]` | a frame of date and symbol, a series of lists by date, or a true / false frame of dates by symbols: each list holds from its date to the next |
 | `U + V` | both sets; over two exchanges (`B + H`) the data's rows are named "EXCHANGE:SYMBOL": `U["HYPERLIQUID.F:BTCUSDC"]` or `U["BTCUSDC"]` |
 | `top(n, by=MarketCap(stamps=...), every="1d at 00:00:30")` | the n largest by market cap, from market caps and a venue's daily bars; rebuilt every n days, weeks (`"2w on SUN at 00:00"`), months, quarters or years |
-| `P.select(n, by, join=, stay=, stay_to=, distinct=, ...)` | the n rows chosen each day by `by`, with filters to join and to stay (`jet.selection`) |
+| `P.select(n, by, join=, stay=, stay_to=, distinct=, distinct_from=, ...)` | the n rows chosen each day by `by`, with filters to join and to stay (`jet.selection`) |
 
 - A set, or any true / false value over one, is a universe: `universe >> entry_by(...)`, held at times with
   `.at(schedule)`, with `.if_has_position_then("wait_for_change")` (the default) or `("close")`. Rows delisted within a
@@ -267,6 +267,10 @@ data = load(universe=U, timeframe="1h", funding=True, storage="<bars and funding
   data type from another storage.
 - Read once and kept in `folder` (`~/.jet/cache`), one file per table with the range it covers; a later load reads
   only what is missing, a year per query. Qubx's logger at INFO shows what comes from the cache and what is read.
+- `specs_at="2026-12-10 18:52"`: every row's tick, lot, minimum size and minimum notional as the instrument service's
+  version valid then (each listing keeps its versions with `valid_from` / `valid_to`), as a Qubx run made at that time
+  read them; without it, the current specs, as Qubx's lookup gives them now. Before a listing's first version (the
+  service records BINANCE.UM from 2026-07-09 on) its earliest one, with a warning (`jet.specs.Specs`).
 - A strategy reading what the data lacks raises an error naming the argument.
 
 ### Runs and reports

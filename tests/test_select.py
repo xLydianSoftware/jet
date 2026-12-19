@@ -51,6 +51,18 @@ class TestSelect:
         assert chosen(got)[3] == ["BTCUSDT", "ETHUSDT"]   # - before `after`: no row is left out
         assert chosen(got)[-1] == ["BTCUSDT", "SOLUSDT"]
 
+    def test_rows_within_distinct_from_are_never_left_out(self) -> None:
+        moves = np.random.default_rng(3).normal(0, 0.02, (4, 12))
+        moves[1] = moves[0]                               # - ETHUSDT moves as BTCUSDT does
+        moves[2] = moves[0]                               # - and SOLUSDT too
+        data = daily(100 * np.exp(moves.cumsum(axis=1)))
+        size = np.array([[4.0] * 12, [3.0] * 12, [2.0] * 12, [1.0] * 12])
+        got = self.rows.select(2, by=Array(size, "size"), distinct=0.9, distinct_from=2, over="5d", after="5d", residual=False).members(data)  # fmt: skip
+        # - ETHUSDT is within the first 2 and kept; SOLUSDT, outside, is still compared with both and left out
+        assert chosen(got)[-1] == ["BTCUSDT", "ETHUSDT"]
+        alone = self.rows.select(3, by=Array(size, "size"), distinct=0.9, distinct_from=2, over="5d", after="5d", residual=False).members(data)  # fmt: skip
+        assert chosen(alone)[-1] == ["BTCUSDT", "ETHUSDT", "XRPUSDT"]
+
     def test_on_gives_a_dated_set_of_the_choice(self) -> None:
         data = daily(100 * np.exp(np.random.default_rng(4).normal(0, 0.01, (4, 6)).cumsum(axis=1)))
         size = np.array([[4.0] * 6, [3.0] * 6, [2.0] * 6, [1.0] * 6])

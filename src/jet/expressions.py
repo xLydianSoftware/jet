@@ -44,7 +44,10 @@ class Expr:
     def __call__(self, data: Any, at: str | None = None) -> pd.DataFrame:
         """
         The value on loaded market data as a run evaluates it, every row of the data in the universe: Qubx indicators,
-        bars of other timeframes, values held from schedules. A table of the data's bars by symbol, e.g.
+        bars of other timeframes, values held from schedules. One difference: every bar is read whole, its close being
+        the bar's close, so a row of the store's feature tables (load(fields=...)) is on its own bar, where a run's
+        decision inside the bar reads the bar before's (Evaluation.whole_bars; rows of a finer grid brought to the bars
+        with .at(...) are still those stamped before each time). A table of the data's bars by symbol, e.g.
         ta.ema(portfolio.close, 13)(data), NaN (false) where the set the value is read off does not hold the row at that
         bar (on_its_rows).
 
@@ -62,6 +65,7 @@ class Expr:
         ev.need(tuple({id(n): n for n in self.nodes() if isinstance(n, (Qubx, QubxOutput, TakerImbalance))}.values()))
         shape, index = (data.n_symbols, data.bars), pd.to_datetime(data.grid)
         if at is None:
+            ev.whole_bars = True
             v = self.on_its_rows(ev, np.broadcast_to(np.asarray(ev.value(self)), shape))
             return pd.DataFrame(v.T, index=index, columns=list(data.symbols))
         fires = Times.between(at, int(data.grid[0]), int(data.grid[-1]) + data.bar_ns - 1)

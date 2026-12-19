@@ -84,6 +84,9 @@ class Evaluation:
         self._fine_taken: dict[int, tuple[Expr, Any]] = {}
         # - (timeframe ns, symbol) of the bars this Evaluation is for, when it is one made by coarse(); None otherwise
         self.series_of: tuple | None = None
+        # - True for expr(data), where every bar is read whole (its close is the bar's close): a row of the store's
+        # - feature tables on its own bar. False in runs: a decision inside a bar reads the bar before's row
+        self.whole_bars = False
 
     @property
     def bars(self) -> int:
@@ -155,9 +158,9 @@ class Evaluation:
 
     def column(self, name: str) -> np.ndarray:
         # - a row of the store's feature tables covers its whole bar and is known at the bar's close: a decision in the
-        # - bar's last second reads the bar before
+        # - bar's last second reads the bar before; expr(data) reads each bar whole, the row on its own bar as its close
         if name in self.data.tables:
-            return self.data.closed_column(name)
+            return self.data.column(name) if self.whole_bars else self.data.closed_column(name)
         return self.data.column(name)
 
     def coins(self, name: str) -> tuple[np.ndarray, np.ndarray]:

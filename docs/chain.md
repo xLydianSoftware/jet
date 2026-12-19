@@ -477,6 +477,20 @@ set at 23:59:59, decisions at 00:01 and at 23:59:59, fills equal (before the fix
 compares up to the data's last bar: jet's run ends at its open, the panel's Qubx run at its end. On the 1d data:
 `cond.at("1d")` as a chain's universe trades 392 symbols (was 8).
 
+## Instrument specs as at a time
+
+Agreed (Dmitry: "specs at is ok"; no cache: the service keeps every version): `load(..., specs_at=<time>)`. Qubx's
+instrument service returns, for each listing, its versions with `valid_from` / `valid_to` and their tick, lot, minimum
+size and minimum notional (/snapshot; 771 of 10,928 listings had more than one version on 2026-12-19); it takes no
+time parameter. Qubx's lookup builds an instrument from the current version only, once per process, so a backtest
+run today reads today's specs on every bar, and a reference run made earlier read that day's: re-running it drifts
+(1.2.0 Funding hour: ZILUSDT's tick 1e-6 until 2026-12-16 08:30 UTC, 1e-7 since; 39,662 of 40,200 fill quantities
+apart). With `specs_at`, `load` reads the listings once and gives every row the version valid then, in the size
+arrays the run reads and in `data.instruments()`; before a listing's first version its earliest, with a warning.
+One time for the whole run, as a Qubx run reads one spec per instrument. Specs before the service's first record are
+not known (BINANCE.UM: every listing from 2026-07-09). Check: tests/test_loading.py TestSpecsAt; on the real data,
+1.2.0 Funding hour with `specs_at="2026-12-10 18:52"` (its reference's run time): 40,200 / 40,200 fills, 0 differences.
+
 ## A universe reading market caps without caps=True
 
 Asked (Dmitry: a clearer error than "capitalization reads the market caps", which came at the IC's evaluation, deep in
@@ -551,12 +565,15 @@ the sums against the tearsheet's Gain, Execs and Bps volume, a symbol never trad
    carried every field's last value over such bars. Without the carry
    no reference run moves (the parity runs and cases 1, 2, 3, 6), and case 9's weights equal its reference's
    (tests/test_no_bar.py).
-2. `P.select(n, by, join=, stay=, stay_to=, distinct=, over="60d", residual=True, after="30d", returns=,
-   read_at="@00:01")` (a selector separate from `top`, with filters given by the user): a dated set chosen day by day from P's rows, as case 9's reference
-   chooses its universe. Each decision ranks the rows by `by`, largest first, among those passing `join` (or `stay`
-   for a row held the day before); with `distinct`, a row among the first 3n whose correlation of returns over `over`
-   (less each row's beta to the equal-weight mean, when `residual`) with a larger row kept is over `distinct` is left
-   out, from `after` into the data; held rows keep their seat while ranked within `stay_to`, the rest go by rank.
+2. `P.select(n, by, join=, stay=, stay_to=, distinct=, distinct_from=0, over="60d", residual=True, after="30d",
+   returns=, read_at="@00:01")` (a selector separate from `top`, with filters given by the user): a dated set chosen
+   day by day from P's rows, as case 9's reference chooses its universe. Each decision ranks the rows by `by`,
+   largest first, among those passing `join` (or `stay` for a row held the day before); with `distinct`, a row among
+   the first 3n whose correlation of returns over `over` (less each row's beta to the equal-weight mean, when
+   `residual`) with a larger row kept is over `distinct` is left out, from `after` into the data; `distinct_from=N`
+   (Dmitry's name, 2026-12-19) never leaves out the first N rows of that order, which still count as larger rows a
+   smaller one is compared with (the factors code's `dedupe_exempt`; tests/test_select.py); held rows keep their seat
+   while ranked within `stay_to`, the rest go by rank.
    Values are read as the decision at `read_at` reads them (the bar before's). `rule.on(data)` gives the members
    chosen on `data` as a dated set, to trade on other data (case 9 chooses across every perp and loads the fields of
    the ones ever chosen). Case 9: equal to its reference's choice on all 2,934 days (tests/test_select.py).
@@ -770,6 +787,14 @@ or several do, raises naming the tables and their columns; `"table.column"` name
 hold (`fields=("quote.bid_price", "quote.ask_price")`; the fields are still `bid_price`, `ask_price`). The preprocessed spread files and their names are gone:
 `pairs(execution="future_spread")` reads the rows' one-minute `bid_price` and `ask_price`. `Loader` is a plain class
 (tests/test_loading.py TestTableFields, tests/test_sets.py).
+
+A store table's row is stamped at its bar's open and covers the whole bar (the 1d `funding_rate` of 2024-03-01 is
+the day's last value, the one of 23:00). A decision inside a bar reads the bar before's row, the last one finished; a
+decision just after the open (BeforeOpenView) reads it too. `expr(data)` (and `x.ic(...)(data)`) reads every bar
+whole, its close being the bar's close, and shows the row on its own bar (Dmitry, 2026-12-19, so that a field and the
+close of one bar are of the same day; before, expr(data) showed the bar before's row and an IC paired it with the
+next return, one day later than the factors code's screen). Runs are unchanged: parity the same
+(tests/test_feature_tables.py).
 
 One strategy holding each asset on several legs, of any market type Qubx's lookup has (SPOT, MARGIN, SWAP, FUTURE,
 ...), e.g. long spot and short perp. The names are proposals.
