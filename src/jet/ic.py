@@ -483,7 +483,8 @@ class ICResult:
         """
         import matplotlib.dates as mdates
 
-        locator = mdates.AutoDateLocator(maxticks=8)
+        # - minticks=3: with the default 5 a span under 5 years falls to months, where no interval keeps 8 ticks
+        locator = mdates.AutoDateLocator(minticks=3, maxticks=8)
         ax.xaxis.set_major_locator(locator)
         ax.xaxis.set_major_formatter(mdates.ConciseDateFormatter(locator))
         ax.tick_params(axis="x", labelsize=8)
