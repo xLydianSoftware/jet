@@ -104,13 +104,82 @@ class Result:
             self._qubx[key] = QubxSession(**settings).of(self)
         return self._qubx[key]
 
-    def tearsheet(self, **options: Any) -> Any:
+    def tearsheet(self, show_leverage: bool = False, account_commissions: bool = True, **options: Any) -> Any:
         """
-        Qubx's tearsheet of the run. Options go to qubx.core.metrics.tearsheet (compound, use_plotly, ...).
+        Qubx's tearsheet of the run: `show_leverage` adds the leverage plot (Qubx's plot_leverage), `account_commissions`
+        takes the commissions off the P&L (Qubx's account_transactions). Other options go to
+        qubx.core.metrics.tearsheet (compound, use_plotly, ...). Returns Qubx's table; the table by symbol
+        (Result.by_symbol) is shown after it, below the cell's chart.
         """
         from qubx.core.metrics import tearsheet
 
-        return tearsheet(self.to_qubx(), **options)
+        session = self.to_qubx()
+        table = tearsheet(session, account_transactions=account_commissions, plot_leverage=show_leverage, **options)
+        Result.show_after_cell(Result.by_symbol(session, account_commissions))
+        return table
+
+    @staticmethod
+    def by_symbol(session: Any, account_commissions: bool = True) -> pd.DataFrame:
+        """
+        A Qubx session's figures by symbol, a column each, largest gain first, symbols with a gain of 0 left out, from
+        the numbers its tearsheet reads:
+
+          1. Gain %: the symbol's P&L (its _PnL rows, funding in them) less its commissions (with account_commissions),
+             as a percentage of the starting capital, with its own sign.
+          2. Volume %: the symbol's traded notional (Qubx's traded_notional: |qty x price x multiplier|) as a share of
+             all symbols'.
+          3. Bps/volume: the symbol's P&L before commissions over its traded notional, x 1e4 (Qubx's bps_volume).
+          4. N trades: the symbol's executions.
+        """
+        from qubx.core.metrics import traded_notional
+
+        log, execs = session.portfolio_log, session.executions_log
+        pnl = log.filter(regex=r"_PnL$").sum().rename(lambda c: c[: -len("_PnL")])
+        fees = log.filter(regex=r"_Commissions$").sum().rename(lambda c: c[: -len("_Commissions")])
+        net = pnl - fees.reindex(pnl.index, fill_value=0.0) if account_commissions else pnl
+        keys = execs["exchange"].astype(str) + ":" + execs["symbol"].astype(str)
+        volume = pd.Series({k: traded_notional(e, session.instruments) for k, e in execs.groupby(keys, sort=False)}, dtype=np.float64)  # fmt: skip
+        volume = volume.reindex(pnl.index, fill_value=0.0)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            table = pd.DataFrame(
+                {
+                    "Gain %": 100.0 * net / session.get_total_capital(),
+                    "Volume %": 100.0 * volume / volume.sum(),
+                    "Bps/volume": (1e4 * pnl / volume).where(volume > 0),
+                    "N trades": keys.value_counts().reindex(pnl.index, fill_value=0),
+                }
+            )
+        # - a symbol with a gain of 0 (none traded) is left out
+        table = table.loc[net[net != 0.0].sort_values(ascending=False, kind="stable").index]
+        # - one exchange: the symbols alone
+        if table.index.str.split(":").str[0].nunique() == 1:
+            table.index = table.index.str.split(":", n=1).str[1]
+        return table.T
+
+    @staticmethod
+    def show_after_cell(table: pd.DataFrame) -> None:
+        """
+        Shows `table` once the notebook cell has run, after the value it returns and its figures (IPython's
+        post_run_cell event, once); printed at once outside IPython.
+        """
+        try:
+            from IPython import get_ipython
+
+            shell = get_ipython()
+        except ImportError:
+            shell = None
+        styled = table.style.format("{:.2f}", subset=pd.IndexSlice[["Gain %", "Volume %"], :]).format("{:.1f}", subset=pd.IndexSlice[["Bps/volume"], :]).format("{:.0f}", subset=pd.IndexSlice[["N trades"], :])  # fmt: skip
+        if shell is None:
+            print(table.round(2).to_string())
+            return
+
+        def show(*_: Any) -> None:
+            from IPython.display import display
+
+            shell.events.unregister("post_run_cell", show)
+            display(styled)
+
+        shell.events.register("post_run_cell", show)
 
     def monthly_returns_table(self, name: str | None = None) -> Any:
         """
@@ -236,13 +305,15 @@ class Results(dict[str, Result]):
         """
         return [run.to_qubx(name=name, **settings) for name, run in self.items()]
 
-    def tearsheet(self, **options: Any) -> Any:
+    def tearsheet(self, show_leverage: bool = False, account_commissions: bool = True, **options: Any) -> Any:
         """
-        Qubx's tearsheet of the runs side by side. Options go to qubx.core.metrics.tearsheet (sort_by, compound, ...).
+        Qubx's tearsheet of the runs side by side: `show_leverage` adds the leverage plots (Qubx's plot_leverage),
+        `account_commissions` takes the commissions off the P&L (Qubx's account_transactions). Other options go to
+        qubx.core.metrics.tearsheet (sort_by, compound, ...).
         """
         from qubx.core.metrics import tearsheet
 
-        return tearsheet(self.to_qubx(), **options)
+        return tearsheet(self.to_qubx(), account_transactions=account_commissions, plot_leverage=show_leverage, **options)
 
     def monthly_returns_table(self) -> Any:
         """

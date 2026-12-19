@@ -175,6 +175,20 @@ class TestMoreMethods:
         np.testing.assert_allclose(ev.value(U.close.max(across="symbols"))[0], closes.max(axis=0))
         np.testing.assert_allclose(ev.value(U.close.std(across="symbols"))[0], closes.std(axis=0, ddof=1))
 
+    def test_zscore_as_pandas(self):
+        closes = walk(4, 60)
+        ev = evaluated(closes)
+        frame = pd.DataFrame(closes.T)
+        for min_count in (None, 5):
+            window = frame.rolling(10, min_periods=min_count or 1)
+            want = ((frame - window.mean()) / window.std()).to_numpy().T
+            np.testing.assert_allclose(ev.value(U.close.zscore("10h", min_count=min_count)), want, rtol=1e-12, equal_nan=True)  # fmt: skip
+        assert np.isfinite(want[:, 9:]).all()
+        with pytest.raises(TypeError):
+            U.close.zscore()
+        with pytest.raises(ValueError, match="takes its window"):
+            U.close.zscore(over=None)
+
     def test_log_ceil_power_notna(self):
         x = Array(np.array([[1.0, np.e, -1.0, np.nan]] * 4), "x")
         ev = evaluated(np.full((4, 4), 100.0))

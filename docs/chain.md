@@ -380,9 +380,152 @@ U >> entry_by(buy, max_entries=1, per="1d") >> exit_by(after("20min") | when(...
 5. Not built from the canvas: FixedRisk sizing of stops (4a, 4b), a `stop(...)` exit at a level for stops,
    `max_leverage=`, at(..., tz=), `.at(..., after=)`.
 
-## Chosen, not yet agreed
+## IC of a value, research only
 
-1. Variants: `chain.with_(size=...)` (instead of building each variant from shared parts).
+Agreed before building: the spellings `x.forward(length, after=)` and `f.ic(targets)`, the targets being expressions
+(so a return ahead other than over a time works too, and `ic` takes no horizons), the trigger as `iff(s, f).ic(r)`,
+and both ICs (across symbols per bar, and over all observations at once).
+
+1. `x.forward(length, after=None)`: x at t + after + length over x at t + after, minus 1, on the bar grid, the times
+   converted to bars as `lag` converts its length. `close.forward("10d")` is from now to day 10;
+   `close.forward("1d", after="9d")` from day 9 to day 10 (daily buckets of a 10-day return). NaN where either bar is
+   missing and over the last after + length bars of the data. It reads the future: a chain whose expressions read it
+   raises `forward(...) looks ahead: it is for research (ic), not a chain` (Simulator.evaluation).
+2. `f.ic(r)` takes one target or a list (one column or row each, labelled by the target's name as on the chart, "2h",
+   "1d after 9d", or by its repr when two targets share a name), e.g.
+   `f.ic([close.forward(h) for h in ("1d", "3d")])`. It is not an expression: `res = f.ic(r)(data)`.
+   Observations are the (bar, row) pairs where `f(data)` and `r(data)` both have a value, so the NaN outside a trigger
+   (`iff(s, f)`) and outside f's set are not observations.
+3. `res.cross_sectional_ic` (bars x targets; agreed spelling, was `per_bar`): at each bar, Spearman across the rows
+   (pandas ranks with average ties over the pairs valid in both, then Pearson of the ranks; NaN with fewer than 2
+   pairs), a series over time. `res.pooled` (targets x ic, n): Spearman over all observations at once; with one
+   symbol it is the Spearman over time of that symbol's pairs, and the cross-sectional IC has no values. A monthly IC
+   (Spearman over each month's observations) was built and removed; the chart shows the IC by target instead.
+4. `res.summary(chart=True, over="30d")`: per target the cross-sectional IC's mean, std (ddof=1), ir = mean / std,
+   t = ir x sqrt(n), nw_t (Newey-West, Bartlett kernel, population variance, lag = the bars of the longest forward
+   inside the target minus 1, 0 without one), n; pooled_ic, pooled_n. The chart draws the mean cross-sectional IC of
+   each target as bars with its t above (as xfactor's "mean rank-ic by horizon"; a return ahead named by its length,
+   "2h", "1d after 9d"), then a plot per target: the cross-sectional IC's rolling mean over `over` as a line (agreed
+   spelling, as `over=` in the methods along time; drawn once the window spans `over` from the first IC) over its
+   cumulative sum as a shaded area, on its own right axis with 0 at the same height. The bars are drawn only with two
+   targets or more; each target's plot is titled by its name, mean IC and t, two plots in a row (one target, or an
+   odd last one: the whole row). Colours come from the current matplotlib style (the notebook's dark or light theme).
+5. Check: tests/test_ic.py. TestForward against pandas `shift(-n)` of the panel, with and without `after`, and the
+   chain raising; TestIC against scipy's spearmanr per bar (with a trigger by `iff`) and over the stacked
+   observations, and the summary's statistics written out with numpy.
+
+Points 3-4 are `across="symbols"`. Agreed after (one symbol gave nothing to rank): `f.ic(r, across=None | "symbols",
+over=None, aggregate=None)`, `across=None` (per symbol along time, as `across=None` means per row in the other
+methods) the default, `across="symbols"` the cross-sectional IC above, warning when no bar has 2 symbols; the rolling
+window in `ic(..., over=)`; t and nw_t as below; `aggregate="mean"` the mean only.
+
+6. `f.ic(r)(data).summary()`: per (symbol, target), symbol by symbol, `ic` = Spearman over that symbol's pairs in
+   time order, `n`, `t`, `nw_t`. With z = the product of the two ranks (pandas, average ties), each less its mean and
+   over its population std, ic is the mean of z; t = mean / (std(z, ddof=1) / sqrt(n)); nw_t the same with the
+   Newey-West standard error over lag = the bars of the return ahead minus 1 (IC.along_time).
+7. `f.ic(r, over="90d")`: `res.rolling_ic` (bars x (symbol, target)), at each bar Spearman over the pairs of the last
+   `over` of bars, from the bar where the window first spans `over` from the symbol's first pair; NaN with fewer than
+   2 pairs (IC.rolling_spearman, numba). The chart adds a plot per symbol, a line per target.
+8. `f.ic(r, aggregate="mean")`: summary per target, `ic` the mean across the symbols that have one, `symbols` their
+   count; no t (the symbols' returns move together, so a t across them would treat them as independent).
+9. `ic(across="symbols", over=...)` or `aggregate=` raises (the cross-sectional chart's window is
+   `res.summary(over=...)`); along time `summary(over=...)` raises (the window is `ic(..., over=)`).
+10. The chart along time: a heatmap of ic per symbol (rows) and target (columns), its own figure with cells of
+    about 0.5 x 0.3 inch, each with its value; symbols ordered by the sum of their ic over the targets, largest on
+    top (Dmitry's request), a symbol without an ic left out (it stays in the table); target names above and below.
+    The rolling plots, with `over`, are a second figure in the same order, with one legend for the figure; past 4
+    targets their lines step along one colour scale in the targets' order ("cool" on dark, "viridis" on light,
+    ICResult.target_colors). Target names go above the heatmap, and below it too past 25 symbols. A character of a
+    symbol's name that no installed font draws (Chinese names, without a CJK font) is written "?"; an installed CJK
+    font is used as a fallback. Chart titles are green (`ICResult.title_color`), dates written by matplotlib's
+    ConciseDateFormatter.
+11. Check: tests/test_ic.py TestICAlongTime: ic against scipy's spearmanr per symbol (with a trigger), t and nw_t
+    written out from scipy's ranks, the rolling IC against spearmanr over each window, the mean across symbols; the
+    warning and the errors in TestIC.
+
+12. `ic(..., min_count=)` (agreed: a symbol in the set for 2 days gave an IC of 1.000 over 2 pairs): every IC
+    from fewer than `min_count` pairs is NaN, with `n` still counted: a symbol's pairs along time (ic, t, nw_t), the
+    pairs in a rolling window, a bar's symbols across symbols, the pooled observations. None: 2, the fewest a
+    correlation takes; below 2 raises. A row without an ic is left out of `summary()` (Dmitry: no tables with NaN),
+    the heatmap and the mean across symbols; `res.time_series_ic` keeps every row with its n. Check: TestICAlongTime `test_min_count_*` against scipy's spearmanr with the same minimum.
+
+Chosen, not yet agreed: the names `res.time_series_ic` ((symbol, target) x ic, n, t, nw_t; what summary() gives along
+time) and `res.rolling_ic`; labels by name instead of repr (from the sketch of the table, `symb1 | h1`); the heatmap's
+colours (RdYlGn, symmetric around 0).
+
+## Rolling z-score along time
+
+Agreed spelling (requested as written): `x.zscore(over=<length>, min_count=None)`, `over` required (no default;
+`over=None` raises). The rolling z-score per row, `(x - x.mean(over, min_count=)) / x.std(over, min_count=)`
+(pandas' rolling mean and std, ddof=1), e.g. `-ta.macd(c, 6, 18).zscore(over="30d")`. NaN where the window holds fewer than `min_count` values (default 1, so the
+first value's std is NaN); a std of 0 gives what the division gives. It is built from `mean` and `std`, so over run
+values it raises as they do. Qubx's `ta.zscore(x, period, smoother=)` stays the indicator over a number of bars.
+Check: tests/test_methods.py `test_zscore_as_pandas`, against pandas' rolling mean and std with and without
+`min_count`.
+
+## A universe changing after the bar's last update
+
+Bug found on a daily universe held at "1d" (Dmitry: `portfolio >> ...` traded 8 symbols in five years): a schedule
+falling after the bar's last price update (daily updates end at 23:54:59.9, "1d" fires at 23:59:59) gave
+`universe_slot` 4, and the engine applies a change only at slots 0-3 or at the first bar, so the universe never changed
+after the first bar, silently. Agreed fix (Dmitry: "apply change at next bar's first update"): with `universe_slot` 4,
+the change of bar k runs at bar k + 1 before its first update, at its own time (bar k + 23:59:59), before an open
+decision of bar k + 1 and after a decision at bar k's last second; at boot such a universe is the bar before the
+first's, the one known then (jet.engine.core.change_universe takes the universe's row apart from the bar). Checked
+against Qubx: tests/test_universe_after_last_update.py, daily bars, the universe each day the symbols that rose,
+set at 23:59:59, decisions at 00:01 and at 23:59:59, fills equal (before the fix: 55 jet fills, 153 Qubx). The test
+compares up to the data's last bar: jet's run ends at its open, the panel's Qubx run at its end. On the 1d data:
+`cond.at("1d")` as a chain's universe trades 392 symbols (was 8).
+
+## Instrument specs as at a time
+
+Agreed (Dmitry: "specs at is ok"; no cache: the service keeps every version): `load(..., specs_at=<time>)`. Qubx's
+instrument service returns, for each listing, its versions with `valid_from` / `valid_to` and their tick, lot, minimum
+size and minimum notional (/snapshot; 771 of 10,928 listings had more than one version on 2026-12-19); it takes no
+time parameter. Qubx's lookup builds an instrument from the current version only, once per process, so a backtest
+run today reads today's specs on every bar, and a reference run made earlier read that day's: re-running it drifts
+(1.2.0 Funding hour: ZILUSDT's tick 1e-6 until 2026-12-16 08:30 UTC, 1e-7 since; 39,662 of 40,200 fill quantities
+apart). With `specs_at`, `load` reads the listings once and gives every row the version valid then, in the size
+arrays the run reads and in `data.instruments()`; before a listing's first version its earliest, with a warning.
+One time for the whole run, as a Qubx run reads one spec per instrument. Specs before the service's first record are
+not known (BINANCE.UM: every listing from 2026-07-09). Check: tests/test_loading.py TestSpecsAt; on the real data,
+1.2.0 Funding hour with `specs_at="2026-12-10 18:52"` (its reference's run time): 40,200 / 40,200 fills, 0 differences.
+
+## A universe reading market caps without caps=True
+
+Asked (Dmitry: a clearer error than "capitalization reads the market caps", which came at the IC's evaluation, deep in
+the stack): `load(universe=...)` refuses, before reading anything, a universe (not a Top, which reads the caps anyway)
+whose expressions read `capitalization` or `total_volume` while `caps=False`, naming each field with the set it is read
+off and the argument to give: `load(..., caps=True, aux=<the storage holding COINGECKO.FUNDAMENTAL's market_cap and
+total_volume>)` (the source from `caps_source`). A value evaluated later on data loaded without them says the field is
+not in the data and how to load it (MarketData.COINS). Check: tests/test_loading.py TestCapsNeeded (refused before any
+read of a storage that fails on every read; accepted with caps=True), tests/test_fields.py.
+
+## Tearsheet options
+
+Agreed spelling (requested as written): `res.tearsheet(show_leverage=False, account_commissions=True, **options)` on a
+Result and on Results, passed to Qubx's `tearsheet` under its own names: `show_leverage` as `plot_leverage` (the
+leverage plot), `account_commissions` as `account_transactions` (the cumulative commissions taken off the P&L,
+qubx/core/metrics.py); the defaults are Qubx's. Other options go through as they are. Checked on a two-symbol run
+with fees: gain -8,348.27 with commissions, -5,165.33 without, apart by its 3,182.95 of fees; `show_leverage=True`
+adds the leverage axes (2 to 3).
+
+A run's tearsheet adds a table by symbol (requested: rows Gain %, Volume %, Bps/volume, N trades, a column per
+symbol; symbols with a gain of 0 left out): from the Qubx session the tearsheet reads, Gain % = the symbol's `_PnL`
+less its `_Commissions` (with `account_commissions`) as a percentage of the starting capital (agreed after a share of
+a negative total gain showed a losing symbol positive; the symbols' sum is the tearsheet's Gain, checked: -99,994.37
+both on a 1d run; `_PnL` holds funding); Volume % from Qubx's traded_notional; Bps/volume = the symbol's `_PnL` before
+commissions x 1e4 over its notional (Qubx's bps_volume); N trades its executions. Columns largest gain first.
+`tearsheet()` still returns Qubx's table; the table by symbol is shown after the cell's output (IPython's
+post_run_cell, once), printed outside IPython. Chosen, not
+yet agreed: the name `Result.by_symbol(session, account_commissions=True)`; a run of several (Results) has none.
+Check: tests/test_results.py `test_by_symbol_against_the_fills_and_the_tearsheet` (volume and count from jet's fills,
+the sums against the tearsheet's Gain, Execs and Bps volume, a symbol never traded left out).
+
+## Built, then agreed
+
+1. Variants: `chain.replace(size=...)` gives a variant with steps, the tactic or their arguments changed (instead of
+   building each variant from shared parts); the name follows Python's `dataclasses.replace`.
 2. The names inside the steps: `ladder`, `market`, `limit`, `take`, `stop`, `after`, `when`, `by_side`, `fees`,
    `funding`; and `perps`, `top`.
 3. Choices of this implementation, where it differs from the design sketch:
@@ -395,12 +538,11 @@ U >> entry_by(buy, max_entries=1, per="1d") >> exit_by(after("20min") | when(...
    - `perps` takes the venue as Qubx's lookup names it: `perps("BINANCE.UM")`.
    - `top` keeps its arguments: `blacklist=` (the sketch wrote `without=`).
    - `limit(Stagger(...))`, the staggered books, is a tactic the sketch did not have.
-4. `FixedLeverage(leverage, price="close", capital="before_exits")` (proposed for case 6; such a sizing is
-   agreed, this spelling not yet): the size at the bar's close (the quote's mid) instead of the
+4. `FixedLeverage(leverage, price="close", capital="before_exits")` (case 6): the size at the bar's close (the quote's mid) instead of the
    ask / bid, on the equity read before the decision's orders instead of after its closes. The defaults,
    `price="quote"` and `capital="after_exits"`, are Qubx's FixedLeverageSizer. Checked against a Qubx strategy sizing
    itself so (tests/test_sizing_at_close.py; with either default in jet the fills differ).
-5. For case 9's members (2026-12-11), as pandas names them:
+5. For case 9's members, as pandas names them:
    - `min_count=` on `sum / mean / max / min / std / median(over=...)` and on `ewm(halflife=...)`: a window or a
      smoothing with fewer values is NaN (pandas' min_periods). `median(over=...)` along time is new; `median(across=)`
      is as before.
@@ -415,21 +557,27 @@ U >> entry_by(buy, max_entries=1, per="1d") >> exit_by(after("20min") | when(...
    - `expr(data, at="@00:01")`: the value as the decision at that time just after each bar's open reads it (the bar
      before's values, records and sets as of then), a row per decision's bar from the data's second bar to the bar
      after its last. Without `at`, as before: the whole bar's values.
-6. A bar's value (open, high, low, close, volumes) is NaN on a bar where the symbol has no data, as in a pandas panel;
+
+## Chosen, not yet agreed
+
+1. A bar's value (open, high, low, close, volumes) is NaN on a bar where the symbol has no data, as in a pandas panel;
    `x.ffill()` carries the last one. The funding rate and the market cap hold their last record. Until 2026-12-11 jet
    carried every field's last value over such bars. Without the carry
    no reference run moves (the parity runs and cases 1, 2, 3, 6), and case 9's weights equal its reference's
    (tests/test_no_bar.py).
-7. `P.select(n, by, join=, stay=, stay_to=, distinct=, over="60d", residual=True, after="30d", returns=,
-   read_at="@00:01")` (a selector separate from `top`, with filters given by the user): a dated set chosen day by day from P's rows, as case 9's reference
-   chooses its universe. Each decision ranks the rows by `by`, largest first, among those passing `join` (or `stay`
-   for a row held the day before); with `distinct`, a row among the first 3n whose correlation of returns over `over`
-   (less each row's beta to the equal-weight mean, when `residual`) with a larger row kept is over `distinct` is left
-   out, from `after` into the data; held rows keep their seat while ranked within `stay_to`, the rest go by rank.
+2. `P.select(n, by, join=, stay=, stay_to=, distinct=, distinct_from=0, over="60d", residual=True, after="30d",
+   returns=, read_at="@00:01")` (a selector separate from `top`, with filters given by the user): a dated set chosen
+   day by day from P's rows, as case 9's reference chooses its universe. Each decision ranks the rows by `by`,
+   largest first, among those passing `join` (or `stay` for a row held the day before); with `distinct`, a row among
+   the first 3n whose correlation of returns over `over` (less each row's beta to the equal-weight mean, when
+   `residual`) with a larger row kept is over `distinct` is left out, from `after` into the data; `distinct_from=N`
+   (Dmitry's name, 2026-12-19) never leaves out the first N rows of that order, which still count as larger rows a
+   smaller one is compared with (the factors code's `dedupe_exempt`; tests/test_select.py); held rows keep their seat
+   while ranked within `stay_to`, the rest go by rank.
    Values are read as the decision at `read_at` reads them (the bar before's). `rule.on(data)` gives the members
    chosen on `data` as a dated set, to trade on other data (case 9 chooses across every perp and loads the fields of
    the ones ever chosen). Case 9: equal to its reference's choice on all 2,934 days (tests/test_select.py).
-8. A set inside an expression as a condition, `iff(S, x)`, is not a set the expression's values are read off or
+3. A set inside an expression as a condition, `iff(S, x)`, is not a set the expression's values are read off or
    ranked across: `iff(S, x).rank(across="symbols")` ranks across x's set (tests/test_methods.py
    TestSetAsCondition).
 
@@ -555,8 +703,8 @@ books = entry_by(limit(Stagger(books=3, leverage=signal, flat_within=0.05, of_la
 
 ## Variants and reading a chain
 
-1. `chain.with_(size=0.004)` replaces an argument of the one step or tactic that has it, e.g. `with_(max_entries=5)`,
-   `with_(target=cross * InverseVolatility(0.15))`. `chain.with_(top=top(...))` or `with_(ladder=ladder(...))` replaces
+1. `chain.replace(size=0.004)` replaces an argument of the one step or tactic that has it, e.g. `replace(max_entries=5)`,
+   `replace(target=cross * InverseVolatility(0.15))`. `chain.replace(top=top(...))` or `replace(ladder=ladder(...))` replaces
    a step or the tactic by its name. An argument two of them have raises an error asking for the name.
 2. The steps not changed are the same objects, so a variant and its chain share their values: run together, an
    indicator they both read is computed once.
@@ -566,7 +714,7 @@ books = entry_by(limit(Stagger(books=3, leverage=signal, flat_within=0.05, of_la
 
 ```python
 rsi = ta.rsi(universe.close, 14)
-deeper = rsi_ladder.with_(size=rsi_ladder.size * Buckets(rsi, among=rsi_ladder.entries, over="60d", at=(0.5,), values=(1.5, 1.0)))
+deeper = rsi_ladder.replace(size=rsi_ladder.size * Buckets(rsi, among=rsi_ladder.entries, over="60d", at=(0.5,), values=(1.5, 1.0)))
 runs = simulate(data, base=rsi_ladder, deeper=deeper, start="2023-01-02", capital=100_000, warmup="1d")
 runs.tearsheet()  # - and runs.monthly_returns_table(), runs.pnl_by_symbols(), runs.to_qubx(), runs["base"].fills
 ```
@@ -639,6 +787,14 @@ or several do, raises naming the tables and their columns; `"table.column"` name
 hold (`fields=("quote.bid_price", "quote.ask_price")`; the fields are still `bid_price`, `ask_price`). The preprocessed spread files and their names are gone:
 `pairs(execution="future_spread")` reads the rows' one-minute `bid_price` and `ask_price`. `Loader` is a plain class
 (tests/test_loading.py TestTableFields, tests/test_sets.py).
+
+A store table's row is stamped at its bar's open and covers the whole bar (the 1d `funding_rate` of 2024-03-01 is
+the day's last value, the one of 23:00). A decision inside a bar reads the bar before's row, the last one finished; a
+decision just after the open (BeforeOpenView) reads it too. `expr(data)` (and `x.ic(...)(data)`) reads every bar
+whole, its close being the bar's close, and shows the row on its own bar (Dmitry, 2026-12-19, so that a field and the
+close of one bar are of the same day; before, expr(data) showed the bar before's row and an IC paired it with the
+next return, one day later than the factors code's screen). Runs are unchanged: parity the same
+(tests/test_feature_tables.py).
 
 One strategy holding each asset on several legs, of any market type Qubx's lookup has (SPOT, MARGIN, SWAP, FUTURE,
 ...), e.g. long spot and short perp. The names are proposals.

@@ -44,7 +44,10 @@ class Expr:
     def __call__(self, data: Any, at: str | None = None) -> pd.DataFrame:
         """
         The value on loaded market data as a run evaluates it, every row of the data in the universe: Qubx indicators,
-        bars of other timeframes, values held from schedules. A table of the data's bars by symbol, e.g.
+        bars of other timeframes, values held from schedules. One difference: every bar is read whole, its close being
+        the bar's close, so a row of the store's feature tables (load(fields=...)) is on its own bar, where a run's
+        decision inside the bar reads the bar before's (Evaluation.whole_bars; rows of a finer grid brought to the bars
+        with .at(...) are still those stamped before each time). A table of the data's bars by symbol, e.g.
         ta.ema(portfolio.close, 13)(data), NaN (false) where the set the value is read off does not hold the row at that
         bar (on_its_rows).
 
@@ -62,6 +65,7 @@ class Expr:
         ev.need(tuple({id(n): n for n in self.nodes() if isinstance(n, (Qubx, QubxOutput, TakerImbalance))}.values()))
         shape, index = (data.n_symbols, data.bars), pd.to_datetime(data.grid)
         if at is None:
+            ev.whole_bars = True
             v = self.on_its_rows(ev, np.broadcast_to(np.asarray(ev.value(self)), shape))
             return pd.DataFrame(v.T, index=index, columns=list(data.symbols))
         fires = Times.between(at, int(data.grid[0]), int(data.grid[-1]) + data.bar_ns - 1)
@@ -217,6 +221,26 @@ class Expr:
             raise ValueError(f".at(..., after={after!r}): None or 'open'")
         return Held(self, schedule, start, after)
 
+    def forward(self, length: str, after: str | None = None) -> "Expr":
+        """
+        The return ahead, for research (x.ic(...)): the value `after + length` later over its value `after` later,
+        minus 1, on the bar grid (NaN where either is missing). close.forward("10d") is from now to day 10,
+        close.forward("1d", after="9d") from day 9 to day 10. It reads the future, so a chain reading it raises.
+        """
+        return Forward(self, length, after)
+
+    def ic(self, targets: Any, across: str | None = None, over: str | None = None, aggregate: str | None = None, min_count: int | None = None) -> Any:  # fmt: skip
+        """
+        The information coefficient against `targets` (one value or a list, e.g. close.forward("1d")), for research
+        (jet.ic.IC): per symbol along time (across=None; over="90d" adds a rolling IC, aggregate="mean" the mean across
+        symbols), or at each bar across the set's symbols (across="symbols"); an IC from fewer than `min_count` pairs
+        is NaN (min_count=30: a symbol needs 30 bars). Called on data: res = f.ic(r)(data), then res.summary(); a
+        trigger: iff(s, f).ic(r).
+        """
+        from jet.ic import IC
+
+        return IC(self, targets, across, over, aggregate, min_count)
+
     def ret(self, length: str) -> "Expr":
         """
         Return over `length`: the value over its value `length` earlier, minus 1, e.g. close.ret("24h").
@@ -322,6 +346,17 @@ class Expr:
         from jet.methods import Aggregate
 
         return Aggregate(self, "std", over, across, min_count)
+
+    def zscore(self, over: str, min_count: int | None = None) -> "Expr":
+        """
+        Rolling z-score along time per row: the value less its mean over the last `over`, over their std (pandas',
+        ddof=1), i.e. (x - x.mean(over)) / x.std(over), e.g. zscore("30d"). NaN where the window holds fewer than
+        `min_count` values (pandas' min_periods; default 1, which leaves the first value's std NaN); a std of 0 gives
+        what the division gives. Qubx's ta.zscore(x, period) is the indicator over a number of bars.
+        """
+        if over is None:
+            raise ValueError('zscore(...) takes its window: zscore(over="30d")')
+        return (self - self.mean(over, min_count=min_count)) / self.std(over, min_count=min_count)
 
     def ewm(self, span: float | None = None, alpha: float | None = None, start: float = np.nan, halflife: Any = None, min_count: int = 0) -> "Expr":  # fmt: skip
         """
@@ -1008,6 +1043,47 @@ class Lag(Expr):
 
     def __repr__(self) -> str:
         return f"{self.x!r}.lag({self.length!r})"
+
+
+@dataclass(eq=False)
+class Forward(Expr):
+    """
+    The return of a value ahead on the bar grid, for research: x at t + after + length over x at t + after, minus 1.
+    A chain reading it raises (Simulator.evaluation).
+    """
+
+    x: Expr  # - value whose return ahead is taken, e.g. close
+    length: Length  # - time the return is over (a whole number of bars)
+    after: Length | None = None  # - time ahead the return starts at (None: now)
+
+    def __post_init__(self) -> None:
+        self.length = Length.of(self.length)
+        self.after = Length.of(self.after)
+
+    def bars(self, bar_ns: int) -> tuple[int, int]:
+        """
+        Bars ahead of each bar the return starts and ends at.
+        """
+        start = 0 if self.after is None else self.after.bars(bar_ns)
+        return start, start + self.length.bars(bar_ns)
+
+    def evaluate(self, data: Any) -> np.ndarray:
+        v = np.asarray(data.value(self.x), dtype=np.float64)
+        v = np.broadcast_to(v, (v.shape[0] if v.ndim == 2 else 1, data.bars))
+        start, end = self.bars(data.bar_ns)
+        n = v.shape[1]
+        out = np.full(v.shape, np.nan)
+        if end < n:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                out[:, : n - end] = v[:, end:] / v[:, start : n - end + start] - 1.0
+        return out
+
+    def children(self) -> tuple[Expr, ...]:
+        return (self.x,)
+
+    def __repr__(self) -> str:
+        after = "" if self.after is None else f", after={self.after!r}"
+        return f"{self.x!r}.forward({self.length!r}{after})"
 
 
 @dataclass(eq=False)

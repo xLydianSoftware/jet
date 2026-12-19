@@ -245,3 +245,93 @@ class TestTableFields:
     def test_a_name_no_table_holds_raises_naming_the_tables_and_their_columns(self) -> None:
         with pytest.raises(ValueError, match="'basis' is in no table.*funding: funding_rate, funding_interval_hours, close"):
             self.load("basis")
+
+
+class TestCapsNeeded:
+    """
+    A universe reading the coins' market caps or total volumes needs load(..., caps=True): load says so before reading.
+    """
+
+    U = exchanges.perps("BINANCE.UM")
+
+    @pytest.mark.parametrize(
+        "universe, fields",
+        [
+            ((U.capitalization >= U.capitalization.quantile(0.5, across="coins")).at("SUN @ 00:00"), ["capitalization"]),
+            (U[U.total_volume.mean("3d") > 1e6].at("1d"), ["total_volume"]),
+        ],
+    )
+    def test_refused_without_caps(self, universe, fields) -> None:
+        with pytest.raises(ValueError, match="caps=True") as e:
+            load(universe=universe, storage=RefusingStorage(), timeframe="1d", start="2024-01-01", stop="2024-02-01")
+        assert all(f".{f}" in str(e.value) for f in fields)
+
+    def test_with_caps_the_check_passes(self) -> None:
+        from jet.loading import Loader
+
+        universe = (self.U.capitalization > 0).at("1d")
+        Loader(universe=universe, storage=RefusingStorage(), caps=True, timeframe="1d", start="2024-01-01", stop="2024-02-01")
+
+
+class TestSpecsAt:
+    """
+    load(..., specs_at=): each row's tick, lot, minimum size and minimum notional as the instrument service's version
+    valid at a time. The service's listings are made up here: BTCUSDT changed its specs on 2026-12-16, ETHUSDT has one
+    version.
+    """
+
+    case = TestLoad()
+
+    def listings(self) -> dict[str, dict]:
+        from qubx.core.lookups import lookup
+
+        btc, eth = lookup.find_symbol("BINANCE.UM", "BTCUSDT"), lookup.find_symbol("BINANCE.UM", "ETHUSDT")
+        old = {"tick_size": 0.5, "lot_size": 0.01, "min_size": 0.01, "min_notional": 50.0}
+        now = {"tick_size": 0.1, "lot_size": 0.001, "min_size": 0.001, "min_notional": 100.0}
+        return {
+            btc.listing_id: {"id": btc.listing_id, "versions": [
+                {"valid_from": "2026-07-09T08:00:00Z", "valid_to": "2026-12-16T08:30:00Z", **old},
+                {"valid_from": "2026-12-16T08:30:00Z", "valid_to": None, **now},
+            ]},
+            eth.listing_id: {"id": eth.listing_id, "versions": [
+                {"valid_from": "2026-07-09T08:00:00Z", "valid_to": None, "tick_size": 0.01, "lot_size": 0.001, "min_size": 0.001, "min_notional": 20.0},  # fmt: skip
+            ]},
+        }  # fmt: skip
+
+    def sizes(self, data, symbol: str) -> list[float]:
+        j = data.symbols.index(symbol)
+        i = data.instruments()[j]
+        arrays = [float(data.tick_size[j]), float(data.lot_size[j]), float(data.min_size[j]), float(data.min_notional[j])]
+        assert arrays == [i.tick_size, i.lot_size, i.min_size, i.min_notional]   # - the Instruments carry the same
+        return arrays
+
+    def test_the_version_valid_at_the_time(self, monkeypatch) -> None:
+        from jet.specs import Specs
+
+        monkeypatch.setattr(Specs, "listings", staticmethod(lambda exchanges: self.listings()))
+        before = load(specs_at="2026-12-10 18:52", **self.case.settings())
+        after = load(specs_at="2026-12-17", **self.case.settings())
+        assert self.sizes(before, "BTCUSDT") == [0.5, 0.01, 0.01, 50.0]
+        assert self.sizes(after, "BTCUSDT") == [0.1, 0.001, 0.001, 100.0]
+        assert self.sizes(before, "ETHUSDT") == self.sizes(after, "ETHUSDT") == [0.01, 0.001, 0.001, 20.0]
+
+    def test_before_the_first_version_the_earliest_with_a_warning(self, monkeypatch) -> None:
+        from jet.specs import Specs
+
+        monkeypatch.setattr(Specs, "listings", staticmethod(lambda exchanges: self.listings()))
+        with pytest.warns(UserWarning, match="2 rows have no version that early"):
+            data = load(specs_at="2025-01-01", **self.case.settings())
+        assert self.sizes(data, "BTCUSDT") == [0.5, 0.01, 0.01, 50.0]
+
+    def test_without_it_the_lookups_current_specs_and_no_service_read(self, monkeypatch) -> None:
+        from qubx.core.lookups import lookup
+
+        from jet.specs import Specs
+
+        def refuse(exchanges):
+            raise AssertionError("the service's listings read without specs_at")
+
+        monkeypatch.setattr(Specs, "listings", staticmethod(refuse))
+        data = load(**self.case.settings())
+        btc = lookup.find_symbol("BINANCE.UM", "BTCUSDT")
+        assert self.sizes(data, "BTCUSDT") == [btc.tick_size, btc.lot_size, btc.min_size, btc.min_notional]

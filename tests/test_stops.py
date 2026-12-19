@@ -152,7 +152,7 @@ class TestOneEntryADay:
 
     def test_fills_equal_to_qubx(self) -> None:
         chain = TestStops().jet_strategy()
-        chain = chain.with_(entry_by=entry_by(chain.stops, max_entries=1, per="1d"))
+        chain = chain.replace(entry_by=entry_by(chain.stops, max_entries=1, per="1d"))
         qubx = self.panel.qubx(OneEntryADay(), accurate_stop_orders_execution=True)
         jet = self.panel.jet(chain)
         assert len(qubx) >= 4

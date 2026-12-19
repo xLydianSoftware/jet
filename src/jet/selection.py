@@ -24,7 +24,8 @@ class Selection(Dated):
       1. Rank the rows by `by`, largest first, keeping those that pass `join`, or `stay` for a row held the day before.
       2. With `distinct`, among the first 3n: leave out a row whose correlation of `returns` over `over` with a larger
          row kept is over `distinct` (on returns less each row's beta to their equal-weight mean, when `residual`),
-         from `after` into the data.
+         from `after` into the data. The first `distinct_from` rows are never left out, and a smaller row is still
+         compared with them (the factors code's dedupe_exempt).
       3. Rows held the day before keep their seat while ranked within `stay_to`; the rest of the n seats go by rank.
 
     The list of a decision applies from its bar on, as a dated set's (jet.sets.Dated). It is chosen when a run first
@@ -38,6 +39,7 @@ class Selection(Dated):
     stay: Expr = None  # - true where a row held the day before may stay (None: `join`)
     stay_to: int | None = None  # - rank a held row keeps its seat within (None: n)
     distinct: float | None = None  # - largest correlation with a larger row kept (None: no row left out)
+    distinct_from: int = 0  # - rows ranked within it are never left out as near-duplicates
     over: Any = "60d"  # - time the correlation is taken over
     residual: bool = True  # - correlate returns less each row's beta to their equal-weight mean
     after: Any = "30d"  # - time from the first ranked bar before rows are left out as near-duplicates
@@ -110,7 +112,7 @@ class Selection(Dated):
         c = np.nan_to_num(np.atleast_2d(c), nan=0.0)
         kept: list[int] = []
         for i in range(returns.shape[1]):
-            if all(c[i, k] <= self.distinct for k in kept):
+            if i < self.distinct_from or all(c[i, k] <= self.distinct for k in kept):
                 kept.append(i)
         return kept
 

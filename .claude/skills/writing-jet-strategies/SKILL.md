@@ -37,6 +37,10 @@ Values are computed for every row and bar before the run; the engine trades only
 A decision reads what is known at its time: at a bar's last second, that bar's close; just after a bar's open
 (`"@00:00:01"`), the bar before.
 
+Instrument specs (tick, lot, min size, min notional) are the current ones from Qubx's instrument service, as Qubx
+reads them; to reproduce a run made on another day, `load(..., specs_at="2026-12-10 18:52")` gives every row the
+version valid then.
+
 ## English to jet, stage by stage
 
 **1. Instruments and universe**

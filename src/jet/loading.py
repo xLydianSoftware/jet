@@ -19,9 +19,10 @@ import pyarrow.parquet as pq
 
 from jet.chain import Chain
 from jet.data import Funding, MarketData
-from jet.expressions import Bars, Expr
+from jet.expressions import Bars, Column, Expr
 from jet.lengths import Length
 from jet.sets import Instruments
+from jet.specs import Specs
 from jet.universe import Top
 
 
@@ -103,6 +104,7 @@ class Loader:
         workers: int = 1,
         batch: int = 50,
         caps_source: tuple[str, str] = ("COINGECKO", "FUNDAMENTAL"),
+        specs_at: Any = None,
     ) -> None:
         """
           - storage: Qubx storage with bars, funding and series (a StorageRegistry URI or an IStorage)
@@ -128,6 +130,9 @@ class Loader:
           - market: market type, e.g. "SWAP" (None: the universe's sets', else "SWAP")
           - folder: where read tables are kept (None: nowhere); workers: storage queries run at once; batch: symbols
             per query; caps_source: (exchange, market type) of the market caps in aux
+          - specs_at: a time, e.g. "2026-12-10 18:52": every row's tick, lot, minimum size and minimum notional as the
+            instrument service's version valid then (jet.specs.Specs), as a Qubx run made then read them (None: the
+            current ones, as Qubx's lookup gives them now)
         """
         self.storage, self.start, self.stop, self.universe, self.symbols = storage, start, stop, universe, symbols
         self.volumes, self.funding, self.caps, self.quote_volume = volumes, funding, caps, quote_volume
@@ -135,6 +140,7 @@ class Loader:
         self.exchange, self.market, self.folder, self.workers, self.batch = exchange, market, folder, workers, batch
         self._read_as: dict[str, str] = {}  # - a rows' exchange -> the one the store names, when they differ
         self.caps_source = caps_source
+        self.specs_at = specs_at
         self.timeframe = Length.of(timeframe)
         self.series_history = Length.of(series_history)
         self.fields_timeframe = None if fields_timeframe is None else Length.of(fields_timeframe)
@@ -147,6 +153,15 @@ class Loader:
                 if universe is None:
                     raise ValueError("load(universe=chain): the chain has no universe. Give load(..., symbols=...) instead")  # fmt: skip
                 self.universe = universe
+        if not self.caps and isinstance(self.universe, Expr) and not isinstance(self.universe, Top):
+            # - before anything is read: else the error comes at the first evaluation of the universe, deep in a run
+            reads = sorted({repr(n) for n in self.universe.nodes() if isinstance(n, Column) and n.name in MarketData.COINS})
+            if reads:
+                raise ValueError(
+                    f"the universe reads {', '.join(reads)}: the coins' market caps / total volumes, which load reads only "
+                    f"with caps=True. Give load(..., caps=True, aux=<the storage holding {'.'.join(self.caps_source)}'s "
+                    f"market_cap and total_volume>)"
+                )
         if self.market is None:
             types = Instruments.market_types_in(self.universe) if isinstance(self.universe, Expr) else set()
             self.market = types.pop() if len(types) == 1 else "SWAP"
@@ -257,6 +272,8 @@ class Loader:
             v, s = b.symbol.split(":", 1) if several else (exchange, b.symbol)
             series[(b.symbol, b.timeframe.text)] = next(self._each(v, self._ohlc(b.timeframe), [s], since, stop, self.OHLC))[1]  # fmt: skip
         venue = [lookup.find_symbol(e, s) for _, e, s in named]
+        if self.specs_at is not None:
+            venue, _ = Specs.pinned(venue, venues, self.specs_at)
         # - rows the lookup lacks take the sizes and calendar of the set they are picked from
         made = [picked.get((e, s)) if v is None else None for (_, e, s), v in zip(named, venue)]
         lacking = [n for (n, _, _), v, m in zip(named, venue, made) if v is None and (m is None or m._sizes is None)]
@@ -267,7 +284,7 @@ class Loader:
             raise NotImplementedError(f"rows the lookup lacks on several calendars or exchanges ({sorted(map(str, calendars))}): not built")  # fmt: skip
         sizes = np.array([(v.tick_size, v.lot_size, v.min_size, v.min_notional) if v is not None else m._sizes for v, m in zip(venue, made)], dtype=np.float64).reshape(len(venue), 4)  # fmt: skip
         lacking = any(m is not None for m in made)
-        return MarketData(
+        data = MarketData(
             start, self.timeframe, symbols, rows["open"], rows["high"], rows["low"], rows["close"],
             tick_size=sizes[:, 0], lot_size=sizes[:, 1], min_size=sizes[:, 2], min_notional=sizes[:, 3],
             volume=rows.get("volume"), bought_volume=rows.get("taker_buy_volume"), quote_volume=rows.get("quote_volume"),
@@ -275,6 +292,10 @@ class Loader:
             exchange=None if several else exchange, exchanges=tuple(e for _, e, _ in named) if several else None,
             market_type=self.market if lacking else None, calendar=calendars.pop() if lacking else None, fine=fine,
         )  # fmt: skip
+        if self.specs_at is not None:
+            # - the rows' Instruments with the pinned specs, as the sizes above
+            data._instruments = [v if v is not None else i for v, i in zip(venue, data.instruments())]
+        return data
 
     def _tables(self, by_venue: dict, start: pd.Timestamp, stop: pd.Timestamp, tf: Length) -> dict[str, tuple[str, ...]]:  # fmt: skip
         """

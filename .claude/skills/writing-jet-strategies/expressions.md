@@ -48,6 +48,7 @@ set's rows; numbers are computed on every row (in `expr(data)` NaN outside the s
 | `x.ret("7d")` | x / x.lag(length) - 1 (pandas' pct_change) |
 | `x.diff("1d")` | x - x.lag(length) |
 | `x.sum("1d")`, `x.mean("90d")`, `x.median("90d")`, `x.max("24h")`, `x.min("24h")`, `x.std("30d")`, `x.count("24h")` | over the last `over` of bars; `min_count=` values needed; std with ddof=1 |
+| `x.zscore(over="30d")` | rolling z-score, `(x - x.mean("30d")) / x.std("30d")`; `min_count=` as theirs |
 | `x.quantile(q, over="30d")` | np.quantile's linear method over the window |
 | `x.ewm(span=)`, `x.ewm(alpha=)`, `x.ewm(halflife="90d")` | exponentially weighted mean: span / alpha as pandas' adjust=False, halflife as adjust=True; `start=`, `min_count=` |
 | `x.ewm(halflife="90d").std()` | pandas' ewm std (bias=False) |
@@ -108,3 +109,20 @@ code). `position.open_price`, `position.avg_price`, `position.qty`, `position.ag
 
 `x(data)`: a table of bars by symbol as a run computes it (NaN outside the rows of the set it is read off).
 `x(data, at="@00:00:01")`: as the decision at that time just after each bar's open reads it.
+
+## IC of a value (research only)
+
+A chain whose expressions read `forward` raises; `ic` is not an expression, it is called on data.
+
+| Spelling | Value |
+|---|---|
+| `x.forward("10d")` | x 10 days later over x now, minus 1 (NaN over the last 10 days of the data) |
+| `x.forward("1d", after="9d")` | from day 9 to day 10: the daily buckets of a 10-day return |
+| `f.ic(r)(data)`, `f.ic([r1, r2])(data)` | IC of f against each target per symbol along time (across=None, the default); targets labelled by name ("1d", "1d after 1d") |
+| `iff(s, f).ic(r)(data)` | only where the trigger s holds (NaN are not observations) |
+| `res.summary()` along time | per (symbol, target): ic (Spearman over the symbol's bars), n, t, nw_t (Newey-West, lag = forward bars - 1); chart: heatmap of ic by symbol and target |
+| `f.ic(r, over="90d")` | adds `res.rolling_ic` (bars x (symbol, target)): Spearman over the last 90d at each bar; chart: a plot per symbol, a line per target |
+| `f.ic(r, aggregate="mean")` | summary per target: mean ic across symbols, number of symbols (no t) |
+| `f.ic(r, min_count=30)` | an IC from fewer than 30 pairs is NaN (a symbol's bars, a rolling window's bars, a bar's symbols); default 2; n still counted |
+| `f.ic(r, across="symbols")` | at each bar across the set's symbols: `res.cross_sectional_ic` (bars x targets); `summary(over="30d")` per target mean, std, ir, t, nw_t, n, pooled_ic, pooled_n; chart: mean IC by target as bars (2+ targets), per target the rolling mean as a line over the cumulative IC as an area; warns when no bar has 2 symbols |
+| `res.pooled` | Spearman over all (bar, row) pairs at once, with n |

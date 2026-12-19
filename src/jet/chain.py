@@ -221,7 +221,7 @@ class Chain:
     A strategy as steps in order.
 
       1. `a >> b` adds step `b`. A step that can't come there raises an error naming the order.
-      2. `with_(...)` gives a variant with steps, the tactic or their arguments changed, e.g. `chain.with_(size=...)`.
+      2. `replace(...)` gives a variant with steps, the tactic or their arguments changed, e.g. `chain.replace(size=...)`.
       3. A step, the tactic, or an argument of one of them is read as an attribute: `chain.top`, `chain.ladder`,
          `chain.size` for the ladder's size.
       4. `entries`: where a ladder's entry condition may open a position (Slots.entries).
@@ -243,12 +243,12 @@ class Chain:
                 step = self._on_venue(step)
         return Chain(self.steps + (step,))
 
-    def with_(self, **changes: Any) -> "Chain":
+    def replace(self, **changes: Any) -> "Chain":
         """
         A variant of the chain.
 
-          1. A step's or the tactic's name replaces it, e.g. `with_(top=top(20, by=MarketCap(stamps=7)))`.
-          2. Any other name is an argument of the one step or tactic that has it, e.g. `with_(size=0.005)`.
+          1. A step's or the tactic's name replaces it, e.g. `replace(top=top(20, by=MarketCap(stamps=7)))`.
+          2. Any other name is an argument of the one step or tactic that has it, e.g. `replace(size=0.005)`.
 
         The steps not changed are the same objects, so a variant shares their values with the chain.
         """
@@ -328,7 +328,7 @@ class Chain:
         found = [p for p in parts if any(f.name == name and f.init for f in dataclasses.fields(p))]
         if len(found) != 1:
             where = ", ".join(p.called for p in found) or "no step"
-            raise AttributeError(f"{name!r} is an argument of {where}: name the step instead, e.g. with_({found[0].called if found else 'top'}=...)")  # fmt: skip
+            raise AttributeError(f"{name!r} is an argument of {where}: name the step instead, e.g. replace({found[0].called if found else 'top'}=...)")  # fmt: skip
         return found[0]
 
     def _on_venue(self, step: Top) -> Top:

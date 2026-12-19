@@ -16,7 +16,7 @@ from jet.data import MarketData
 from jet.engine.core import Engine, EngineOutput, RunInputs
 from jet.engine.exchange import Bars, Fill, FundingRecords, Venue
 from jet.evaluation import BeforeOpenView, Evaluation, OpenView
-from jet.expressions import Age, Binary, Const, Expr, IfHasPosition, PositionValue
+from jet.expressions import Age, Binary, Const, Expr, Forward, IfHasPosition, PositionValue
 from jet.indicators import Qubx, QubxOutput, TakerImbalance
 from jet.lengths import Length
 from jet.result import Result, Results
@@ -546,6 +546,8 @@ class Simulator:
         kept. A strategy on an Evaluation already made adds its indicators to it.
         """
         strategy = self.slots_of(strategy)
+        if any(isinstance(n, Forward) for e in strategy.expressions() for n in e.nodes()):
+            raise ValueError("forward(...) looks ahead: it is for research (ic), not a chain")
         s, data = self.settings, self.data
         offsets = np.array(Bars.update_offsets(data.bar_ns, s.indent.ns // self.SECOND), dtype=np.int64)
         first = 0 if s.start is None else data.position_of(self._time(s.start))

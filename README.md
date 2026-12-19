@@ -89,7 +89,7 @@ runs.tearsheet()             # - Qubx's reports (Qubx[viz]): also .monthly_retur
 | `U[dated]` | a frame of date and symbol, a series of lists by date, or a true / false frame of dates by symbols: each list holds from its date to the next |
 | `U + V` | both sets; over two exchanges (`B + H`) the data's rows are named "EXCHANGE:SYMBOL": `U["HYPERLIQUID.F:BTCUSDC"]` or `U["BTCUSDC"]` |
 | `top(n, by=MarketCap(stamps=...), every="1d at 00:00:30")` | the n largest by market cap, from market caps and a venue's daily bars; rebuilt every n days, weeks (`"2w on SUN at 00:00"`), months, quarters or years |
-| `P.select(n, by, join=, stay=, stay_to=, distinct=, ...)` | the n rows chosen each day by `by`, with filters to join and to stay (`jet.selection`) |
+| `P.select(n, by, join=, stay=, stay_to=, distinct=, distinct_from=, ...)` | the n rows chosen each day by `by`, with filters to join and to stay (`jet.selection`) |
 
 - A set, or any true / false value over one, is a universe: `universe >> entry_by(...)`, held at times with
   `.at(schedule)`, with `.if_has_position_then("wait_for_change")` (the default) or `("close")`. Rows delisted within a
@@ -115,7 +115,7 @@ read it.
 | `U.quote_volume` | `quote_volume=True` | |
 | `U.funding_rate`, `U.funding_interval_hours` | `funding=True` | the last payment's rate and hours, held until the next |
 | `U.funding_payment` | `funding=True` | the rate on the bar of each payment, NaN between |
-| `U.capitalization`, `U.total_volume` | `caps=True, aux=...` | per coin, the market cap / the total volume traded (the store's `market_cap` / `total_volume`), the last record stamped before the bar's decision (as Qubx's reader serves them); the row's coins are those Qubx's lookup lists it for (its base, its base without the multiplier: 1000PEPE, PEPE), the larger value read |
+| `U.capitalization`, `U.total_volume` | `caps=True, aux=...` | per coin, the market cap / the total volume traded (the store's `market_cap` / `total_volume`), the last record stamped before the bar's decision (as Qubx's reader serves them); the row's coins are those Qubx's lookup lists it for (its base, its base without the multiplier: 1000PEPE, PEPE), the larger value read; a universe reading them without `caps=True` is refused by `load`, naming the fields |
 | `U.<column>`, e.g. `U.open_interest`, `U.bid_price` | `fields=("open_interest", "bid_price")` | a column of another of the store's tables, by its name there: load finds the table holding it (Qubx's `get_data_types` for a row, each table read over a day); `"table.column"` names the table of a column several hold, e.g. `"quote.bid_price"`; at `fields_timeframe="1m"` on its own 1-minute grid, and `x.at("1h")` brings a value over them to the bars |
 
 ### Expressions and methods (`jet.expressions`, `jet.methods`)
@@ -123,7 +123,7 @@ read it.
 - Values: numbers, `Array(...)`, `+ - * / **`, `< <= > >= == !=`, `& | ~`, `iff(cond, a, b=nan)`. Expressions are
   kept in dicts and sets by identity.
 - Along time, per row: `x.lag(...)`, `x.ret(...)`, `x.diff(...)`, `x.sum / mean / count / max / min / std("1d")`,
-  `x.quantile(q, over="30d")`, `x.ewm(span= / alpha= / halflife=)` (`.std()` on a halflife one), `x.ffill()`,
+  `x.zscore(over="30d")` (rolling z-score: `(x - x.mean(over)) / x.std(over)`), `x.quantile(q, over="30d")`, `x.ewm(span= / alpha= / halflife=)` (`.std()` on a halflife one), `x.ffill()`,
   `x.fillna(value)`, `x.clip(lower, upper)`, `x.true_within(...)`, `x.between_time("09:30", "16:00", tz=...)`.
 - Per value: `x.log()`, `x.ceil()`, `x.notna()`, `x.isna()`, `x.isin([...])`.
 - Across the set's rows at each bar: `x.rank(across="symbols", desc=, method=, pct=)`,
@@ -138,6 +138,53 @@ read it.
 - Held from times: `x.at(schedule)`, `x.at(schedule).keep_while(keep)`.
 - Others: `InUniverse()`, `Buckets(...)`, `strategy.entries`, `Bars(timeframe, symbol)` (`ret`, `lag`, `quantile` on
   its own grid), `U.days_until(frame, on=, by="symbol")`.
+- Research only (a chain reading them raises): `x.forward("10d")`, `x.forward("1d", after="9d")` (the return ahead);
+  `f.ic(r)(data)`, `f.ic([r1, r2])(data)`, `iff(s, f).ic(r)(data)`, giving
+  `f.ic(r, over="90d")`, `f.ic(r, aggregate="mean")`, `f.ic(r, across="symbols")`, giving `.summary()` (and its
+  chart), `.rolling_ic`, `.cross_sectional_ic`, `.pooled` (`jet.ic`; described below).
+
+### IC of a value (`jet.ic`), research only
+
+`f.ic(r)(data)` measures how well a value `f` (a feature, an indicator) ranks a target `r`, usually a return ahead
+written with `forward`. An observation is a (bar, symbol) pair where both `f` and `r` have a value; `iff(s, f)` limits
+them to the bars where `s` holds. Several targets, `f.ic([r1, r2])`, give one column or row each, labelled by name
+("1d", "1d after 1d"; the repr when two targets share a name). Two ways to rank:
+
+```python
+c = U.close
+f, targets = -c.ret("1d"), [c.forward("1d"), c.forward("1d", after="1d")]
+f.ic(targets)(data).summary()                          # - per symbol along time
+f.ic(targets, over="90d")(data).summary()              # - and its IC over the last 90 days at each bar, as charts
+f.ic(targets, aggregate="mean")(data).summary()        # - the mean across symbols per target
+f.ic(targets, min_count=30)(data).summary()            # - an IC from fewer than 30 pairs is NaN
+f.ic(targets, across="symbols")(data).summary()        # - across symbols at each bar
+```
+
+Along time (`across=None`, the default), per symbol:
+
+- `summary()` gives a row per (symbol, target): `ic`, the Spearman correlation of that symbol's `f` and `r` over its
+  bars (rows without one are left out; all rows, with `n`, in `res.time_series_ic`); `n`; `t` and `nw_t` (the t with a
+  Newey-West standard error, lag = the bars of the return ahead minus 1, because neighbouring bars' returns overlap),
+  both of the mean of the products of the standardized ranks, which is the ic. With `aggregate="mean"`: per target
+  the mean ic across symbols and the number of symbols.
+- `over="90d"`: `res.rolling_ic` (bars x (symbol, target)), at each bar the Spearman correlation over the last 90 days.
+- The chart: a heatmap of ic by symbol and target; with `over`, a plot per symbol with a line per target.
+
+Across symbols (`across="symbols"`), at each bar:
+
+- `res.cross_sectional_ic` (bars x targets): at each bar, the Spearman correlation across the symbols of the set:
+  rank the symbols by `f`, rank them by `r`, correlate the two rankings. One number per bar, a series over time; NaN at
+  a bar with fewer than 2 symbols having both values (a warning when no bar has 2).
+- `summary(over="30d")` per target, from the cross-sectional IC over its `n` bars: `mean`, `std`, `ir` = mean / std,
+  `t` = ir x sqrt(n), `nw_t`; then `pooled_ic`, `pooled_n`.
+- The chart: with two targets or more, the mean cross-sectional IC of each target as a bar with its t above; then per
+  target its cumulative sum (shaded area, right axis; its slope is the mean IC) and its rolling mean over `over`
+  (line, left axis).
+
+In both, `res.pooled` (targets x `ic`, `n`) is one Spearman correlation over all observations at once, and their count.
+`min_count=` (default 2) is the fewest pairs any of these ICs is computed from: a symbol's bars along time, a rolling
+window's bars, a bar's symbols across symbols. A symbol in the set for a few days otherwise gets an IC of ±1 from 2
+pairs.
 
 ### Times (`jet.schedules`)
 
@@ -220,6 +267,10 @@ data = load(universe=U, timeframe="1h", funding=True, storage="<bars and funding
   data type from another storage.
 - Read once and kept in `folder` (`~/.jet/cache`), one file per table with the range it covers; a later load reads
   only what is missing, a year per query. Qubx's logger at INFO shows what comes from the cache and what is read.
+- `specs_at="2026-12-10 18:52"`: every row's tick, lot, minimum size and minimum notional as the instrument service's
+  version valid then (each listing keeps its versions with `valid_from` / `valid_to`), as a Qubx run made at that time
+  read them; without it, the current specs, as Qubx's lookup gives them now. Before a listing's first version (the
+  service records BINANCE.UM from 2026-07-09 on) its earliest one, with a warning (`jet.specs.Specs`).
 - A strategy reading what the data lacks raises an error naming the argument.
 
 ### Runs and reports
@@ -231,6 +282,12 @@ data = load(universe=U, timeframe="1h", funding=True, storage="<bars and funding
   `summary()`. A Result shows its period, return, CAGR, Sharpe and max drawdown (as `tearsheet()` has them), fills,
   fees and funding. Their portfolio log has a row every 5 minutes, as Qubx's simulate logs, or one per bar on bars
   longer than that (`to_qubx(freq=...)` for another).
+- `tearsheet(show_leverage=False, account_commissions=True, **options)`: `show_leverage` adds the leverage plot
+  (Qubx's `plot_leverage`), `account_commissions=False` leaves the commissions in the P&L (Qubx's
+  `account_transactions`); other options go to Qubx's tearsheet as they are. A run's tearsheet is followed by a
+  table by symbol (`Result.by_symbol`): Gain % (of the starting capital), Volume % (of the traded notional), Bps/volume
+  (P&L before commissions over the symbol's notional, x 1e4), N trades; a column per symbol, largest gain first,
+  symbols with a gain of 0 left out.
 - Positions are valued at each of the four prices Qubx makes per bar, at Qubx's times (on daily bars 00:05:00.1,
   11:00, 13:00, 23:54:59.9).
 - `expr(data)`: an expression on loaded data as a run reads it, a table of bars by symbol, e.g.
