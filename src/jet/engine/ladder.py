@@ -223,7 +223,7 @@ def place_adds(ex, v, lad, r, c, t):
         rest = lad.level_qty[c, k] - lad.level_filled[c, k]
         if rest < v.min_size[c] and r.raise_to_min == 0:
             continue
-        oid = place(ex, v, c, OrderKind.LIMIT, buy_size(ex, v, r, c, rest), lad.level_price[c, k], Tag.ADD.value, k, False, t)  # fmt: skip
+        oid = place(ex, v, c, OrderKind.LIMIT, buy_size(ex, v, r, c, rest, lad.level_price[c, k]), lad.level_price[c, k], Tag.ADD.value, k, False, t)  # fmt: skip
         if oid < 0:
             # - not taken: tried again at the next decision
             ex.changed[c] = 1
@@ -238,15 +238,19 @@ def place_adds(ex, v, lad, r, c, t):
 
 
 @njit(cache=True)
-def buy_size(ex, v, r, c, qty):
-    # - with raise_to_min, a buy under the venue's minimum (qubx's get_min_size) becomes the minimum rounded up to the
-    # - lot, as Instrument.round_size_up
+def buy_size(ex, v, r, c, qty, price):
+    # - with raise_to_min, a buy at `price` whose size rounded down to the lot (as qubx sends it) is under the venue's
+    # - minimum becomes the minimum rounded up to the lot, as Instrument.round_size_up. The minimum is the larger of
+    # - qubx's get_min_size (the minimum notional at the mid) and the minimum notional at the buy's own price on the
+    # - tick grid, which the venue checks
     if r.raise_to_min == 0:
         return qty
     least = least_size(ex, v, c, qty)
-    if qty < least:
-        return on_grid(least, v.lot_scale[c], True)
-    return qty
+    if v.min_notional[c] > 0:
+        least = max(least, v.min_notional[c] / on_grid(price, v.tick_scale[c], False))
+    if on_grid(qty, v.lot_scale[c], False) >= least:
+        return qty
+    return on_grid(least, v.lot_scale[c], True)
 
 
 @njit(cache=True)
@@ -358,7 +362,7 @@ def first_bid(ex, v, lad, r, c, price, notional, t):
 
     Returns True when a first bid now rests or has filled.
     """
-    qty = buy_size(ex, v, r, c, notional / price)
+    qty = buy_size(ex, v, r, c, notional / price, price)
     if is_live(ex, c, lad.first_id[c]):
         if adjust_size(ex, v, c, qty) < 0:
             return False

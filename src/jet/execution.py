@@ -76,9 +76,10 @@ class Ladder(Tactic):
          entry_by's `rank_by`, bids are placed only for the free places, highest rank first.
       4. The first bid and the adds fill as maker when the bar's low reaches them. Several adds can fill on one bar.
       5. After a risk block closes part of the position, the adds still to come shrink by the same fraction.
-      6. With `raise_to_min`, a first bid or an add under the venue's minimum (the larger of its minimum size and its
-         minimum notional at the mid price, Qubx's get_min_size) is sent at that minimum, rounded up to the lot, instead
-         of being refused. The adds keep their sizes from the first bid's notional, not from the raised bid.
+      6. With `raise_to_min`, a first bid or an add whose size on the lot is under the venue's minimum (the largest of
+         its minimum size, its minimum notional at the mid price, Qubx's get_min_size, and its minimum notional at the
+         bid's own price, which the venue checks) is sent at that minimum, rounded up to the lot, instead of being
+         refused. The adds keep their sizes from the first bid's notional, not from the raised bid.
 
     Risk: one take, after (with part=) and when. The take's price is over position.avg_price (by number of adds), or
     a price of the market data, re-placed at each decision (e.g. take(close + 0.5 * atr)).
