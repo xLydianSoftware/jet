@@ -114,20 +114,21 @@ code). `position.open_price`, `position.avg_price`, `position.qty`, `position.ag
 
 ## IC of a value (research only)
 
-A chain whose expressions read `forward` raises; `ic` is not an expression, it is called on data.
+A chain whose expressions read `forward` raises; `ic` and `bins` are not expressions, they are called on data.
 
 | Spelling | Value |
 |---|---|
 | `x.forward("10d")` | x 10 days later over x now, minus 1 (NaN over the last 10 days of the data) |
 | `x.forward("1d", after="9d")` | from day 9 to day 10: the daily buckets of a 10-day return |
-| `f.ic(r)(data)`, `f.ic([r1, r2])(data)` | IC of f against each target per symbol along time (across=None, the default); targets labelled by name ("1d", "1d after 1d") |
+| `f.ic(r)(data)`, `f.ic([r1, r2])(data)` | IC of f against each target per symbol along time (across=None, the default); targets labelled by the length of the returns ahead they read ("1d", "1d after 1d"; a net return c.forward("1d") - fees.forward("1d") is "1d"; repr when several lengths or none), a shared label numbered "1d (2)" |
 | `iff(s, f).ic(r)(data)` | only where the trigger s holds (NaN are not observations) |
-| `res.summary()` along time | per (symbol, target): ic (Spearman over the symbol's bars), n, t, nw_t (Newey-West, lag = forward bars - 1); chart: heatmap of ic by symbol and target |
+| `res.summary()` along time | per (symbol, target): ic (Spearman over the symbol's bars), pearson (correlation of the values), n, t, nw_t (Newey-West, lag = forward bars - 1); chart: heatmap of ic by symbol and target |
 | `f.ic(r, over="90d")` | adds `res.rolling_ic` (bars x (symbol, target)): Spearman over the last 90d at each bar; chart: a plot per symbol, a line per target |
 | `f.ic(r, aggregate="mean")` | summary per target: mean ic across symbols, number of symbols (no t) |
 | `f.ic(r, min_count=30)` | an IC from fewer than 30 pairs is NaN (a symbol's bars, a rolling window's bars, a bar's symbols); default 2; n still counted |
-| `f.ic(r, across="symbols")` | at each bar across the set's symbols: `res.cross_sectional_ic` (bars x targets); `summary(over="30d")` per target mean, std, ir, t, nw_t, n, pooled_ic, pooled_n; chart: mean IC by target as bars (2+ targets), per target the rolling mean as a line over the cumulative IC as an area; warns when no bar has 2 symbols |
+| `f.ic(r, across="symbols")` | at each bar across the set's symbols: `res.cross_sectional_ic` (bars x targets); `summary(over="30d")` per target mean, pearson (mean per-bar correlation of the values: rank IC up with pearson near or below 0 means the largest moves go against the ranking), std, ir, t, nw_t, n, pooled_ic, pooled_n; chart: mean IC by target as bars (2+ targets), per target the rolling mean as a line over the cumulative IC as an area; warns when no bar has 2 symbols |
 | `res.pooled` | Spearman over all (bar, row) pairs at once, with n |
+| `f.bins(r, q=10)(data)` | per bar, symbols in q bins by f (pandas qcut, 0 the lowest; a bar whose edges repeat is left out), each bin's mean of r on the bar; `summary()` per (target, bin): n, mean, std, 1 / 5 / 25 / median / 75 / 95 / 99 %, share > 0; chart: a box per bin |
 
 ## A model fitted along the bars
 

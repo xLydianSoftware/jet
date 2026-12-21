@@ -142,7 +142,8 @@ read it.
 - Research only (a chain reading them raises): `x.forward("10d")`, `x.forward("1d", after="9d")` (the return ahead);
   `f.ic(r)(data)`, `f.ic([r1, r2])(data)`, `iff(s, f).ic(r)(data)`, giving
   `f.ic(r, over="90d")`, `f.ic(r, aggregate="mean")`, `f.ic(r, across="symbols")`, giving `.summary()` (and its
-  chart), `.rolling_ic`, `.cross_sectional_ic`, `.pooled` (`jet.ic`; described below).
+  chart), `.rolling_ic`, `.cross_sectional_ic`, `.pooled` (`jet.ic`; described below); `f.bins(r, q=10)(data)`,
+  `iff(s, f).bins([r1, r2], q=5)(data)`, giving `.summary()` and its chart (`jet.bins`; described below).
 - A model fitted along the bars (`jet.fitting`): `p = fit(features, label, model=..., every="7d", over="360d")`, or
   `min_train="90d"` for a window from the data's start; `features` a list or a dict of names to expressions, `model`
   sklearn-style. `p` is an expression a chain can read: each bar holds the prediction of the last model refitted by
@@ -153,8 +154,10 @@ read it.
 
 `f.ic(r)(data)` measures how well a value `f` (a feature, an indicator) ranks a target `r`, usually a return ahead
 written with `forward`. An observation is a (bar, symbol) pair where both `f` and `r` have a value; `iff(s, f)` limits
-them to the bars where `s` holds. Several targets, `f.ic([r1, r2])`, give one column or row each, labelled by name
-("1d", "1d after 1d"; the repr when two targets share a name). Two ways to rank:
+them to the bars where `s` holds. Several targets, `f.ic([r1, r2])`, give one column or row each, labelled by the
+length of the returns ahead they read ("1d", "1d after 1d"; a net return `c.forward("1d") - fees.forward("1d")` is
+"1d"; the repr when they read several lengths or none), a label two targets share numbered: "1d", "1d (2)". Two ways
+to rank:
 
 ```python
 c = U.close
@@ -171,8 +174,9 @@ Along time (`across=None`, the default), per symbol:
 - `summary()` gives a row per (symbol, target): `ic`, the Spearman correlation of that symbol's `f` and `r` over its
   bars (rows without one are left out; all rows, with `n`, in `res.time_series_ic`); `n`; `t` and `nw_t` (the t with a
   Newey-West standard error, lag = the bars of the return ahead minus 1, because neighbouring bars' returns overlap),
-  both of the mean of the products of the standardized ranks, which is the ic. With `aggregate="mean"`: per target
-  the mean ic across symbols and the number of symbols.
+  both of the mean of the products of the standardized ranks, which is the ic; `pearson`, the correlation of the
+  values themselves. With `aggregate="mean"`: per target the mean ic and pearson across symbols and the number of
+  symbols.
 - `over="90d"`: `res.rolling_ic` (bars x (symbol, target)), at each bar the Spearman correlation over the last 90 days.
 - The chart: a heatmap of ic by symbol and target; with `over`, a plot per symbol with a line per target.
 
@@ -181,8 +185,11 @@ Across symbols (`across="symbols"`), at each bar:
 - `res.cross_sectional_ic` (bars x targets): at each bar, the Spearman correlation across the symbols of the set:
   rank the symbols by `f`, rank them by `r`, correlate the two rankings. One number per bar, a series over time; NaN at
   a bar with fewer than 2 symbols having both values (a warning when no bar has 2).
-- `summary(over="30d")` per target, from the cross-sectional IC over its `n` bars: `mean`, `std`, `ir` = mean / std,
-  `t` = ir x sqrt(n), `nw_t`; then `pooled_ic`, `pooled_n`.
+- `summary(over="30d")` per target, from the cross-sectional IC over its `n` bars: `mean`, `pearson`, `std`, `ir` =
+  mean / std, `t` = ir x sqrt(n), `nw_t`; then `pooled_ic`, `pooled_n`.
+- `pearson` (both ways): the correlation of the values themselves, so a symbol counts by how far it moved, where the
+  IC counts only its rank. A rank IC above zero with a `pearson` near or below zero says the largest moves go against
+  the ranking: what weights earn can be negative while the ranking is right on most symbols.
 - The chart: with two targets or more, the mean cross-sectional IC of each target as a bar with its t above; then per
   target its cumulative sum (shaded area, right axis; its slope is the mean IC) and its rolling mean over `over`
   (line, left axis).
@@ -191,6 +198,23 @@ In both, `res.pooled` (targets x `ic`, `n`) is one Spearman correlation over all
 `min_count=` (default 2) is the fewest pairs any of these ICs is computed from: a symbol's bars along time, a rolling
 window's bars, a bar's symbols across symbols. A symbol in the set for a few days otherwise gets an IC of ±1 from 2
 pairs.
+
+### Returns ahead by bin of a value (`jet.bins`), research only
+
+`f.bins(r, q=10)(data)` splits each bar's symbols into `q` bins by `f`, as pandas' `qcut(values, q, labels=False)`
+over the symbols with both `f` and `r`: bin 0 holds the lowest values, bin `q - 1` the highest. A bar whose bin edges
+repeat (tied values, where qcut raises) is left out, so a bin is the same quantile on every bar. On each bar a bin's
+point is the mean of `r` over its symbols, the return of an equal-weight portfolio of the bin; over the bars these
+points make the bin's distribution.
+
+```python
+res = score.bins(c.forward("1d"), q=10)(data)
+res.summary()                    # - per (target, bin): n, mean, std, 1% 5% 25% median 75% 95% 99%, share > 0
+res.summary(chart=False)         # - the table only
+```
+
+The chart: per target a box per bin (25 to 75 %, the median as a line), whiskers at 5 and 95 %, the mean as a dot.
+Several targets, `f.bins([r1, r2], q=10)`, give one block of rows and one plot each, labelled as in `ic`.
 
 ### Times (`jet.schedules`)
 

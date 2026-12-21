@@ -241,6 +241,17 @@ class Expr:
 
         return IC(self, targets, across, over, aggregate, min_count)
 
+    def bins(self, targets: Any, q: int) -> Any:
+        """
+        Returns ahead by quantile bin of the value, for research (jet.bins.Bins): at each bar the symbols split into q
+        bins by the value as pandas' qcut (0 the lowest; a bar whose bin edges repeat is left out), each bin's mean of
+        each target on the bar, and per bin the distribution of those means over the bars. Called on data:
+        res = f.bins(r, q=10)(data), then res.summary(); a trigger: iff(s, f).bins(r, q=10).
+        """
+        from jet.bins import Bins
+
+        return Bins(self, targets, q)
+
     def ret(self, length: str) -> "Expr":
         """
         Return over `length`: the value over its value `length` earlier, minus 1, e.g. close.ret("24h").
