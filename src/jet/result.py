@@ -10,6 +10,7 @@ import pandas as pd
 from jet.data import MarketData
 from jet.engine.core import EngineOutput
 from jet.engine.exchange import Bars, Fill, Rare
+from jet.trades import Trades
 
 
 class Result:
@@ -33,6 +34,7 @@ class Result:
     pnl: np.ndarray  # - return on the starting capital, per bar
     counts: dict[str, int]  # - how often each rare engine path (exchange.Rare) ran
     funding: pd.DataFrame  # - one row per funding payment: time, symbol, amount received (negative when paid)
+    trades: Trades  # - run.trades() one row per trade; run.trades.pnl (.ret, .side, .bars) as values, for labels
     _qubx: dict[tuple, Any]  # - Qubx TradingSessionResults made so far, by their settings
     _performance: dict[str, float] | None  # - Qubx's performance figures of the run, once computed
 
@@ -61,6 +63,8 @@ class Result:
                 "level": f[:, Fill.LEVEL].astype(np.int64),
             }
         )
+        # - run.trades() the table of trades; run.trades.pnl (.ret, .side, .bars) labels for fit(...)
+        self.trades = Trades(self)
         self.equity = pd.Series(output.equity, index=pd.to_datetime(data.grid))
         self.pnl = output.equity / capital - 1.0
         self.counts = {r.name.lower(): int(output.counts[r]) for r in Rare}

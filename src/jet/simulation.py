@@ -546,8 +546,11 @@ class Simulator:
         kept. A strategy on an Evaluation already made adds its indicators to it.
         """
         strategy = self.slots_of(strategy)
-        if any(isinstance(n, Forward) for e in strategy.expressions() for n in e.nodes()):
+        ahead = next((n for e in strategy.expressions() if (n := Forward.ahead_in(e)) is not None), None)
+        if isinstance(ahead, Forward):
             raise ValueError("forward(...) looks ahead: it is for research (ic), not a chain")
+        if ahead is not None:
+            raise ValueError(f"{ahead!r} looks ahead: a trade's value is known at its exit; it is a label for fit(...), not a chain")  # fmt: skip
         s, data = self.settings, self.data
         offsets = np.array(Bars.update_offsets(data.bar_ns, s.indent.ns // self.SECOND), dtype=np.int64)
         first = 0 if s.start is None else data.position_of(self._time(s.start))

@@ -48,6 +48,7 @@ dev = [
     "pytest>=8.2.0,<9",
     "jetx[viz,iceberg]",
     "ipykernel>=6.29",
+    "scikit-learn>=1.10.0",
 ]
 
 [tool.uv]

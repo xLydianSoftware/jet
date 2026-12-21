@@ -126,3 +126,16 @@ A chain whose expressions read `forward` raises; `ic` is not an expression, it i
 | `f.ic(r, min_count=30)` | an IC from fewer than 30 pairs is NaN (a symbol's bars, a rolling window's bars, a bar's symbols); default 2; n still counted |
 | `f.ic(r, across="symbols")` | at each bar across the set's symbols: `res.cross_sectional_ic` (bars x targets); `summary(over="30d")` per target mean, std, ir, t, nw_t, n, pooled_ic, pooled_n; chart: mean IC by target as bars (2+ targets), per target the rolling mean as a line over the cumulative IC as an area; warns when no bar has 2 symbols |
 | `res.pooled` | Spearman over all (bar, row) pairs at once, with n |
+
+## A model fitted along the bars
+
+`p = fit(features, label, model=RandomForestClassifier(...), every="7d", over="360d")` (or `min_train="90d"`: a
+window from the data's start). `features`: a list of expressions or a dict of names to them (no `forward` in them).
+`label`: an expression, NaN rows do not train (a trigger: `iff(s, label)`); `close.forward("1d") > 0` (a row known 1d
+after its bar), or a run's trades, `first.trades.pnl > 0` (known at the trade's exit; rows without a trade never
+train). One model for all symbols, copied fresh at each refit; a refit at bar T trains on rows known by T and predicts
+until the next. `p` is an expression a chain can read: a classifier's probability of the larger class (1 / True), a
+regressor's prediction; NaN before the first refit. `p.report(data).summary()`: per refit train_from, train_to, rows,
+test_from, test_to, test_rows and auc / accuracy / log_loss (classifier) or ic / r2 (regressor); chart of the mean
+importances (`feature_importances_` or `coef_`); `.importances` refits x features. Check predictions with
+`p.ic(r)(data)`.

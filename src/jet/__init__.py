@@ -21,6 +21,7 @@ from jet.chain import perps, stop, take, top, when
 from jet.data import MarketData
 from jet.expressions import Array, Bars, Buckets, InUniverse, iff
 from jet.expressions import position
+from jet.fitting import Fit
 from jet.indicators import Qubx, TakerImbalance, ta
 from jet.loading import Loader
 from jet.result import Result, Results
@@ -35,6 +36,8 @@ from jet.universe import MarketCap
 # - `data = load(...)`, then `simulate(data, chain, ...)` or `simulate(data, a=chain, b=variant, ...)`
 load = Loader.load
 simulate = Simulator.simulate
+# - `p = fit(features, label, model=..., every="7d", over="360d")`: a model's predictions, refitted along the bars
+fit = Fit.of
 # - `logo()` prints jet's logo, as qubx.utils.misc.logo() prints Qubx's
 logo = Banner.show
 
@@ -68,6 +71,7 @@ __all__ = [
     "Buckets",
     "InUniverse",
     "iff",
+    "fit",
     "schedule",
     "tranches",
     "Qubx",

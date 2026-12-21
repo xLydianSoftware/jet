@@ -453,6 +453,48 @@ Chosen, not yet agreed: the names `res.time_series_ic` ((symbol, target) x ic, n
 time) and `res.rolling_ic`; labels by name instead of repr (from the sketch of the table, `symb1 | h1`); the heatmap's
 colours (RdYlGn, symmetric around 0).
 
+## A model fitted along the bars, and a run's trades
+
+Agreed before building, one answer at a time: predictions as an expression for strategies and a report from the same
+out-of-sample predictions; labels from expressions and from a run's trades; one model for all symbols; rolling and
+expanding windows; the spelling `fit(features, label, model=, every=, over=)` (the design sketch's, case 7); a report
+per refit with feature importances; the names `min_train=`, `run.trades()` / `run.trades.pnl`, `p.report(data)`.
+
+1. `p = fit(features, label, model=..., every="7d", over="360d")` (jet.fitting.Fit, exported `fit = Fit.of`).
+   `features`: a list of expressions, or a dict of names to them (the names label the importances); a feature
+   reading `forward` raises. `label`: an expression, rows where it is NaN do not train (a trigger: `iff(s, label)`).
+   `model`: sklearn-style (`fit(X, y)`, then `predict_proba` or `predict`), copied fresh (deepcopy) at each refit.
+   `over=` a rolling window, or `min_train=` a window from the data's start (the first refit after it); one of the
+   two, else it raises.
+2. Refits at the decision of bar T = over - 1 (or min_train - 1), then every `every` bars. A refit trains on the
+   (bar, symbol) rows from bar T - over + 1 (or the first bar) up to T that have every feature (each NaN outside its
+   set) and a label known by T: a label reading forward values at bar t is known at t + the largest after + length
+   of them, one reading a run's trades at the trade's closing bar (never on a row without a trade), another at t.
+   Rows in bar order, all symbols in one model.
+3. `p` at bars T up to the next refit: a classifier's probability of its larger class (1 / True; a model trained on
+   one class gives 1 or 0; more than two classes raise), a regressor's predict; NaN before the first refit and on rows
+   missing a feature. A chain can read `p`: the check that raises on `forward` (and on a trade field) does not look
+   into a fit's label (Forward.ahead_in). Over run values (portfolio., position.) it raises: not built.
+4. `run.trades()` (jet.trades.Trades): a trade is a symbol's position from the fill that opens it to the fill that
+   brings it back to 0, its adds inside it; a fill crossing 0 closes one and opens the next, its quantity and fee
+   split in proportion. Columns: symbol, side, opened, closed (NaT while open at the end), pnl (the fills' cash less
+   their fees, plus funding paid after the opening fill up to the closing one), ret (pnl over the dollars paid to
+   open and add), bars (opening fill's bar to the closing one's). `run.trades.pnl` (`.ret`, `.side`, `.bars`,
+   jet.trades.TradeField): the value on each closed trade's opening bar and symbol, NaN elsewhere, known at its
+   closing bar; two trades opening on one bar and symbol keep the first. A chain reading it raises ("... looks ahead:
+   a trade's value is known at its exit").
+5. `p.report(data)` (FitReport): `.folds` a row per refit (refit, train_from, train_to, rows, test_from, test_to,
+   test_rows, and out-of-sample auc / accuracy / log_loss for a classifier, ic / r2 for a regressor, on the rows
+   predicted whose label the data holds), `.importances` refits x features (`feature_importances_`, else `coef_`,
+   else NaN), `.summary(chart=True)` the folds and a chart of the mean importances. The refits are made once per data
+   and run settings: `p(data)`, `p.ic(r)(data)` and the report share them.
+6. Check: tests/test_fit.py. Predictions against the loop written with sklearn by hand (classifier and regressor,
+   rolling and expanding); a recording model: each refit's latest row is T - the label's bars ahead, and with a trade
+   label the latest trade closed by T; the trades: pnl adds up to the run's gain (fees included), a trade opens on
+   each fill from a flat position or crossing 0; a chain reading `p` runs, one reading a trade field raises; the
+   scores against sklearn's roc_auc_score, accuracy_score, log_loss, r2_score and scipy's spearmanr, the importances
+   against a model fitted by hand; the report reuses the refits. scikit-learn is a dev dependency (tests only).
+
 ## Rolling z-score along time
 
 Agreed spelling (requested as written): `x.zscore(over=<length>, min_count=None)`, `over` required (no default;

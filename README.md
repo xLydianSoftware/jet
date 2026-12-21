@@ -142,6 +142,11 @@ read it.
   `f.ic(r)(data)`, `f.ic([r1, r2])(data)`, `iff(s, f).ic(r)(data)`, giving
   `f.ic(r, over="90d")`, `f.ic(r, aggregate="mean")`, `f.ic(r, across="symbols")`, giving `.summary()` (and its
   chart), `.rolling_ic`, `.cross_sectional_ic`, `.pooled` (`jet.ic`; described below).
+- A model fitted along the bars (`jet.fitting`): `p = fit(features, label, model=..., every="7d", over="360d")`, or
+  `min_train="90d"` for a window from the data's start; `features` a list or a dict of names to expressions, `model`
+  sklearn-style. `p` is an expression a chain can read: each bar holds the prediction of the last model refitted by
+  then, trained on rows whose label was known by then. `p.report(data)`: `.summary()` (a row per refit with its
+  out-of-sample scores, a chart of the mean importances), `.folds`, `.importances`.
 
 ### IC of a value (`jet.ic`), research only
 
@@ -288,6 +293,9 @@ data = load(universe=U, timeframe="1h", funding=True, storage="<bars and funding
   table by symbol (`Result.by_symbol`): Gain % (of the starting capital), Volume % (of the traded notional), Bps/volume
   (P&L before commissions over the symbol's notional, x 1e4), N trades; a column per symbol, largest gain first,
   symbols with a gain of 0 left out.
+- `run.trades()`: one row per trade (symbol, side, opened, closed, pnl, ret, bars); `run.trades.pnl` (`.ret`,
+  `.side`, `.bars`): the value on each trade's opening bar and symbol, known at its exit, a label for `fit(...)` (a
+  chain reading it raises).
 - Positions are valued at each of the four prices Qubx makes per bar, at Qubx's times (on daily bars 00:05:00.1,
   11:00, 13:00, 23:54:59.9).
 - `expr(data)`: an expression on loaded data as a run reads it, a table of bars by symbol, e.g.

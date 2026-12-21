@@ -96,3 +96,6 @@ TradingSessionResult; its log has a row every 5 minutes, or one per bar on longe
 named "0", "1" by position; `runs + run` adds one). `tearsheet(show_leverage=True, account_commissions=False)`: the
 leverage plot, the P&L before commissions (Qubx's plot_leverage / account_transactions). A run's tearsheet is
 followed by a table by symbol: Gain %, Volume %, Bps/volume, N trades (`Result.by_symbol(run.to_qubx())` gives it).
+`run.trades()`: a row per trade (symbol, side, opened, closed, pnl with fees and funding, ret = pnl over the dollars
+paid to open and add, bars); `run.trades.pnl` (`.ret`, `.side`, `.bars`) the value on each trade's opening bar, known
+at its exit: a label for `fit(...)` (`won = first.trades.pnl > 0`); a chain reading it raises.

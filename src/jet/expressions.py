@@ -1081,6 +1081,28 @@ class Forward(Expr):
     def children(self) -> tuple[Expr, ...]:
         return (self.x,)
 
+    @staticmethod
+    def ahead_in(expr: Expr) -> "Expr | None":
+        """
+        A value inside `expr` known only later: a forward value, or a run's trade field (run.trades.pnl, known at the
+        trade's exit); None without one. A fit's label is not looked into: a model trains only on labels known by its
+        refit (jet.fitting.Fit).
+        """
+        from jet.fitting import Fit
+        from jet.trades import TradeField
+
+        seen: set[int] = set()
+        stack = [expr]
+        while stack:
+            node = stack.pop()
+            if id(node) in seen:
+                continue
+            seen.add(id(node))
+            if isinstance(node, (Forward, TradeField)):
+                return node
+            stack.extend(node.features if isinstance(node, Fit) else node.children())
+        return None
+
     def __repr__(self) -> str:
         after = "" if self.after is None else f", after={self.after!r}"
         return f"{self.x!r}.forward({self.length!r}{after})"
