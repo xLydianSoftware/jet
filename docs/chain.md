@@ -391,8 +391,13 @@ and both ICs (across symbols per bar, and over all observations at once).
    `close.forward("1d", after="9d")` from day 9 to day 10 (daily buckets of a 10-day return). NaN where either bar is
    missing and over the last after + length bars of the data. It reads the future: a chain whose expressions read it
    raises `forward(...) looks ahead: it is for research (ic), not a chain` (Simulator.evaluation).
-2. `f.ic(r)` takes one target or a list (one column or row each, labelled by the target's name as on the chart, "2h",
-   "1d after 9d", or by its repr when two targets share a name), e.g.
+2. `f.ic(r)` takes one target or a list (one column or row each, labelled as on the chart by the length of the
+   returns ahead the target reads, "2h", "1d after 9d", also for an expression of several of one length such as a
+   net return `close.forward("1d") - fees.forward("1d")`; by its repr when it reads several lengths or none; a label
+   two targets share numbered from the second, "2h", "2h (2)": Dmitry chose this over naming targets by a dict or
+   an `x.named(...)`, after a net return's repr filled the chart's title and the table's index; checked by
+   tests/test_ic.py test_targets_sharing_a_name_numbered and
+   test_an_expression_of_returns_ahead_of_one_length_named_by_it), e.g.
    `f.ic([close.forward(h) for h in ("1d", "3d")])`. It is not an expression: `res = f.ic(r)(data)`.
    Observations are the (bar, row) pairs where `f(data)` and `r(data)` both have a value, so the NaN outside a trigger
    (`iff(s, f)`) and outside f's set are not observations.
@@ -449,9 +454,41 @@ window in `ic(..., over=)`; t and nw_t as below; `aggregate="mean"` the mean onl
     correlation takes; below 2 raises. A row without an ic is left out of `summary()` (Dmitry: no tables with NaN),
     the heatmap and the mean across symbols; `res.time_series_ic` keeps every row with its n. Check: TestICAlongTime `test_min_count_*` against scipy's spearmanr with the same minimum.
 
+13. `pearson` in the summary (agreed: Dmitry, "small addition to ic", name and both modes): across symbols, the mean
+    of each bar's Pearson correlation of `f` with `r` across the rows (IC.pearson_rows, the same per-row correlation
+    the rank IC runs on ranks); along time, each symbol's Pearson correlation over its pairs, and its mean with
+    `aggregate="mean"`. `min_count` holds for it as for the IC. Why: a strategy whose score had rank IC +0.0221 (t
+    4.53) lost on paper, Sharpe -1.02; its pearson is -0.0075, the largest 1% of next-day moves (15.7% or more, on
+    the coins it shorted) carrying -139.9% of capital against +26.7% for the rest. Check: tests/test_ic.py
+    TestPearson, against scipy's pearsonr per bar and per symbol.
+
 Chosen, not yet agreed: the names `res.time_series_ic` ((symbol, target) x ic, n, t, nw_t; what summary() gives along
 time) and `res.rolling_ic`; labels by name instead of repr (from the sketch of the table, `symb1 | h1`); the heatmap's
 colours (RdYlGn, symmetric around 0).
+
+## Returns ahead by quantile bin of a value, research only
+
+Agreed before building: the spelling `f.bins(r, q=10)(data)` (Dmitry chose it from three); bins are quantile bins per
+bar over the symbols; a bin's point on a bar is its mean return (one point per bar, not one per symbol); the return
+as given (not less the bar's mean); no `across=` ("we need distr for each bin"). The table's columns were listed with
+the question.
+
+1. Per bar, over the symbols where `f` and the target both have a value: the bin edges are the values' percentiles at
+   0, 100 / q, ..., 100 (np.percentile, as pandas' qcut takes them with Series.quantile); bins closed on the right,
+   the lowest value in bin 0, as `qcut(values, q, labels=False)`. A bar with fewer than 2 such symbols, or whose
+   edges repeat (where qcut with its default duplicates="raise" raises), is left out, so bin k is the same quantile
+   on every bar; `x.qcut(q, across="symbols")` instead drops the repeated edges and gives fewer bins.
+2. A bin's point on a bar: the mean of the target over its symbols there; none where the bin has no symbol (a bar
+   with fewer symbols than q).
+3. `summary(chart=True)`: per (target, bin) over the bars with a point: n, mean, std (ddof=1), the 1 / 5 / 25 / 50
+   (`median`) / 75 / 95 / 99 % quantiles (linear, as pandas), `share > 0`. The chart: a box per bin from these
+   numbers (matplotlib's bxp), per target, two plots in a row.
+4. `q` has no default and is a whole number of at least 2; no targets (an exhausted generator) raises, as `ic`.
+5. Check: tests/test_bins.py against pd.qcut and groupby per bar, then pandas' std / quantile per bin, on values
+   with and without tied bars (without the left-out rule the tied case fails).
+
+Chosen, not yet agreed: the column name `share > 0`; bins numbered from 0 (as `qcut`) where the request listed the
+symbols top first; the box's whiskers at 5 and 95 %.
 
 ## A model fitted along the bars, and a run's trades
 

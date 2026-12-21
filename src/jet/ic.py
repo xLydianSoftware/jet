@@ -57,10 +57,8 @@ class IC:
         need = self.min_count or 2
         F = self.x(data)
         f = F.to_numpy(dtype=np.float64)
-        cross_sectional_ic, pooled, lags, along, rolling = {}, {}, {}, {}, {}
-        names = [IC.name_of(target) for target in self.targets]
-        for target, name in zip(self.targets, names):
-            label = name if names.count(name) == 1 else repr(target)
+        cross_sectional_ic, pearson, pooled, lags, along, rolling = {}, {}, {}, {}, {}, {}
+        for target, label in zip(self.targets, IC.labels(self.targets)):
             R = target(data)
             r = R.to_numpy(dtype=np.float64)
             both = (F.notna() & R.notna()).to_numpy()
@@ -69,7 +67,9 @@ class IC:
             # - neighbouring bars of a return over h bars share h - 1 of them
             lags[label] = max((n.length.bars(data.bar_ns) for n in target.nodes() if isinstance(n, Forward)), default=1) - 1  # fmt: skip
             if self.across == "symbols":
-                cross_sectional_ic[label] = pd.Series(IC.across_rows(np.where(both, f, np.nan), np.where(both, r, np.nan), need), index=F.index)  # fmt: skip
+                fb, rb = np.where(both, f, np.nan), np.where(both, r, np.nan)
+                cross_sectional_ic[label] = pd.Series(IC.across_rows(fb, rb, need), index=F.index)
+                pearson[label] = pd.Series(IC.pearson_rows(fb, rb, need), index=F.index)
                 if cross_sectional_ic[label].notna().sum() == 0:
                     warnings.warn(f"{self!r}: no bar has {need} symbols with values to rank across; the IC of each symbol along time is ic(...) without across=", stacklevel=2)  # fmt: skip
                 continue
@@ -89,6 +89,7 @@ class IC:
             pd.DataFrame.from_dict(pooled, orient="index").astype({"n": np.int64}),
             pd.Series(lags, dtype=np.int64),
             cross_sectional_ic=pd.DataFrame(cross_sectional_ic) if self.across == "symbols" else None,
+            _pearson=pd.DataFrame(pearson) if self.across == "symbols" else None,
             time_series_ic=None if self.across == "symbols" else pd.DataFrame([along[key] for key in keys], index=index).astype({"n": np.int64}),  # fmt: skip
             rolling_ic=pd.DataFrame(np.column_stack(list(rolling.values())), index=F.index, columns=pd.MultiIndex.from_tuples(list(rolling), names=["symbol", "target"])) if rolling else None,  # fmt: skip
             over=self.over,
@@ -98,11 +99,23 @@ class IC:
     @staticmethod
     def name_of(target: Expr) -> str:
         """
-        A target's label: a return ahead by its length ("2h", "1d after 9d"), another target by its repr.
+        A target's name: the length of the returns ahead it reads ("2h", "1d after 9d") when they all have one length
+        and start, e.g. a net return close.forward("1d") - fees.forward("1d"); otherwise its repr.
         """
-        if isinstance(target, Forward):
-            return str(target.length) if target.after is None else f"{target.length} after {target.after}"
+        aheads = {(str(n.length), n.after and str(n.after)) for n in target.nodes() if isinstance(n, Forward)}
+        if len(aheads) == 1:
+            length, after = aheads.pop()
+            return length if after is None else f"{length} after {after}"
         return repr(target)
+
+    @staticmethod
+    def labels(targets: list[Expr]) -> list[str]:
+        """
+        Each target's label, its name (IC.name_of); a name several targets share is numbered from the second one on:
+        "1d", "1d (2)".
+        """
+        names = [IC.name_of(target) for target in targets]
+        return [name if k == 0 else f"{name} ({k + 1})" for name, k in ((name, names[:i].count(name)) for i, name in enumerate(names))]  # fmt: skip
 
     @staticmethod
     def across_rows(f: np.ndarray, r: np.ndarray, need: int = 2) -> np.ndarray:
@@ -110,8 +123,14 @@ class IC:
         Per bar (row of `f` and `r`, NaN where either has no value), the Spearman correlation across columns: pandas
         ranks with average ties, then Pearson of the ranks. NaN where fewer than `need` pairs or the ranks do not vary.
         """
-        a = pd.DataFrame(f).rank(axis=1).to_numpy()
-        b = pd.DataFrame(r).rank(axis=1).to_numpy()
+        return IC.pearson_rows(pd.DataFrame(f).rank(axis=1).to_numpy(), pd.DataFrame(r).rank(axis=1).to_numpy(), need)
+
+    @staticmethod
+    def pearson_rows(a: np.ndarray, b: np.ndarray, need: int = 2) -> np.ndarray:
+        """
+        Per row of `a` and `b` (NaN in both where either has no value), the Pearson correlation across columns. NaN
+        where fewer than `need` pairs or a side does not vary.
+        """
         count = np.isfinite(a).sum(axis=1, keepdims=True)
         with np.errstate(divide="ignore", invalid="ignore"):
             a = a - np.nansum(a, axis=1, keepdims=True) / count
@@ -125,19 +144,22 @@ class IC:
         One symbol's IC over its pairs in time order: ic, the Spearman correlation, is the mean over the pairs of
         z = the product of the two ranks (pandas, average ties) each less its mean and over its population std; t is
         that mean over its standard error (std of z with ddof=1 over sqrt(n)), nw_t the same with a Newey-West
-        standard error over `lag` lags. NaN with fewer than `need` pairs or ranks that do not vary.
+        standard error over `lag` lags. pearson is the Pearson correlation of the values themselves, a pair counted by
+        how far it moved. NaN with fewer than `need` pairs or ranks (values, for pearson) that do not vary.
         """
         n = len(f)
+        pearson = float(IC.pearson_rows(f[None, :], r[None, :], max(need, 2))[0]) if n else np.nan
         a = pd.Series(f).rank().to_numpy()
         b = pd.Series(r).rank().to_numpy()
         a, b = a - a.mean(), b - b.mean()
         sa, sb = np.sqrt(a @ a / n) if n else 0.0, np.sqrt(b @ b / n) if n else 0.0
         if n < max(need, 2) or sa == 0 or sb == 0:
-            return {"ic": np.nan, "n": n, "t": np.nan, "nw_t": np.nan}
+            return {"ic": np.nan, "pearson": pearson, "n": n, "t": np.nan, "nw_t": np.nan}
         z = a * b / (sa * sb)
         sd = z.std(ddof=1)
         return {
             "ic": float(z.mean()),
+            "pearson": pearson,
             "n": n,
             "t": float(z.mean() / sd * np.sqrt(n)) if sd > 0 else np.nan,
             "nw_t": IC.newey_west_t(z, lag),
@@ -229,14 +251,16 @@ class IC:
 class ICResult:
     """
     IC of a value against its targets, along time per symbol or across symbols. A target is labelled by its name
-    (IC.name_of: "2h", "1d after 9d"), or by its repr when two targets share a name.
+    (IC.labels: "2h", "1d after 9d", "1d (2)" for the second target named "1d").
     """
 
     across: str | None  # - "symbols": the cross-sectional IC; None: per symbol along time
     pooled: pd.DataFrame  # - targets x (ic, n): Spearman over all observations, and their count
     lags: pd.Series  # - targets: Newey-West lag, the bars of the target's return ahead - 1 (0 without forward)
     cross_sectional_ic: pd.DataFrame | None = None  # - across="symbols", bars x targets: Spearman across the set's rows
-    time_series_ic: pd.DataFrame | None = None  # - along time, (symbol, target) x (ic, n, t, nw_t) (IC.along_time)
+    # - across="symbols", bars x targets: Pearson across the set's rows (the summary's pearson)
+    _pearson: pd.DataFrame | None = None
+    time_series_ic: pd.DataFrame | None = None  # - along time, (symbol, target) x (ic, pearson, n, t, nw_t) (IC.along_time)
     rolling_ic: pd.DataFrame | None = None  # - along time with over, bars x (symbol, target): IC.rolling_spearman
     over: Length | None = None  # - along time: the rolling IC's window
     aggregate: str | None = None  # - along time: "mean", the summary as the mean across symbols
@@ -245,13 +269,15 @@ class ICResult:
 
     def summary(self, chart: bool = True, over: str | None = None) -> pd.DataFrame:
         """
-        Along time: per (symbol, target) with an ic, ic, n, t, nw_t (IC.along_time; all rows, with their n, in
-        res.time_series_ic); with aggregate="mean", per target the mean ic across the symbols that have one and their
-        count. The chart: the ic of each symbol and target as a heatmap, and with ic(..., over=) each symbol's rolling
+        Along time: per (symbol, target) with an ic, ic, pearson, n, t, nw_t (IC.along_time; all rows, with their n,
+        in res.time_series_ic); with aggregate="mean", per target the mean ic and pearson across the symbols that have
+        an ic and their count. The chart: the ic of each symbol and target as a heatmap, and with ic(..., over=) each symbol's rolling
         IC.
 
         Across symbols: per target mean, std (ddof=1), ir = mean / std, t = ir x sqrt(n) and Newey-West t of the
-        cross-sectional IC over its n bars, the pooled IC and its count. The chart: the mean IC of each target and each
+        cross-sectional IC over its n bars, pearson the mean of each bar's Pearson correlation across the rows (a row
+        counted by how far it moved: far below the mean, the largest moves go against the ranking), the pooled IC and
+        its count. The chart: the mean IC of each target and each
         target's cumulative cross-sectional IC and its rolling mean over `over` (default "30d").
         """
         if self.across is None:
@@ -260,7 +286,7 @@ class ICResult:
             # - a symbol without an ic (fewer than min_count pairs) is in res.time_series_ic only, with its n
             table = self.time_series_ic.dropna(subset=["ic"])
             if self.aggregate == "mean":
-                table = table.groupby(level="target", sort=False)["ic"].agg(ic="mean", symbols="count")
+                table = table.groupby(level="target", sort=False).agg(ic=("ic", "mean"), pearson=("pearson", "mean"), symbols=("ic", "count"))  # fmt: skip
             if chart:
                 self.chart()
             return table
@@ -271,8 +297,10 @@ class ICResult:
             mean = float(x.mean()) if n else np.nan
             std = float(x.std(ddof=1)) if n > 1 else np.nan
             ir = mean / std if std > 0 else np.nan
+            p = self._pearson[label].dropna().to_numpy()
             rows[label] = {
                 "mean": mean,
+                "pearson": float(p.mean()) if len(p) else np.nan,
                 "std": std,
                 "ir": ir,
                 "t": ir * np.sqrt(n),

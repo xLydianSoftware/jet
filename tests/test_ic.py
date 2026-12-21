@@ -179,10 +179,16 @@ class TestICAlongTime:
         table = self.f.ic([self.r, U.close.forward("1h", after="1h")])(self.data).summary(chart=False)
         assert list(table.index)[:4] == [("BTCUSDT", "2h"), ("BTCUSDT", "1h after 1h"), ("ETHUSDT", "2h"), ("ETHUSDT", "1h after 1h")]  # fmt: skip
 
-    def test_targets_sharing_a_name_labelled_by_repr(self):
+    def test_targets_sharing_a_name_numbered(self):
         other = U.high.forward("2h")
         table = self.f.ic([self.r, other])(self.data).summary(chart=False)
-        assert set(table.index.get_level_values("target")) == {repr(self.r), repr(other)}
+        assert list(table.index.get_level_values("target").unique()) == ["2h", "2h (2)"]
+
+    def test_an_expression_of_returns_ahead_of_one_length_named_by_it(self):
+        net = U.close.forward("2h") - U.high.forward("2h")
+        mixed = U.close.forward("2h") - U.high.forward("1h")
+        labels = self.f.ic([net, U.close.forward("1h", after="1h") * 2, mixed], across="symbols")(self.data).cross_sectional_ic.columns  # fmt: skip
+        assert list(labels) == ["2h", "1h after 1h", repr(mixed)]
 
     def test_min_count_per_symbol_and_pooled(self):
         from scipy import stats
@@ -234,3 +240,48 @@ class TestICAlongTime:
         self.f.ic(targets)
         with pytest.raises(ValueError, match="has no targets"):
             self.f.ic(targets)
+
+
+class TestPearson:
+    """
+    The summary's pearson: the correlation of the values themselves, beside the rank IC. Across symbols, the mean of
+    each bar's Pearson correlation across the rows; along time, each symbol's Pearson correlation over its bars.
+    """
+
+    data = panel(6, 24 * 70, seed=7)
+    f = iff(U.close.ret("1h") > 0, U.close.ret("2h"))
+    r = U.close.forward("2h")
+
+    def test_across_symbols_the_mean_of_each_bars_pearson(self):
+        from scipy import stats
+
+        res = self.f.ic(self.r, across="symbols")(self.data)
+        F, R = self.f(self.data), self.r(self.data)
+        want = []
+        for t in F.index:
+            ok = (F.loc[t].notna() & R.loc[t].notna()).to_numpy()
+            if ok.sum() >= 2:
+                x, y = F.loc[t].to_numpy()[ok], R.loc[t].to_numpy()[ok]
+                want.append(stats.pearsonr(x, y).statistic if x.std() > 0 and y.std() > 0 else np.nan)
+        want = np.array(want, dtype=float)
+        assert np.isfinite(want).sum() > 500
+        assert res.summary(chart=False).iloc[0]["pearson"] == pytest.approx(np.nanmean(want), rel=1e-12)
+
+    def test_along_time_each_symbols_pearson(self):
+        from scipy import stats
+
+        res = self.f.ic(self.r)(self.data)
+        table = res.summary(chart=False)
+        F, R = self.f(self.data), self.r(self.data)
+        values = []
+        for symbol in self.data.symbols:
+            ok = F[symbol].notna() & R[symbol].notna()
+            want = stats.pearsonr(F[symbol][ok], R[symbol][ok]).statistic
+            assert table.loc[(symbol, "2h"), "pearson"] == pytest.approx(want, rel=1e-12)
+            values.append(want)
+        mean = self.f.ic(self.r, aggregate="mean")(self.data).summary(chart=False)
+        assert mean.loc["2h", "pearson"] == pytest.approx(np.mean(values), rel=1e-12)
+
+    def test_under_min_count_nan(self):
+        res = self.f.ic(self.r, min_count=10**6)(self.data)
+        assert res.time_series_ic["pearson"].isna().all()
