@@ -347,6 +347,27 @@ class Expr:
 
         return Aggregate(self, "std", over, across, min_count)
 
+    def var(self, over: str | None = None, across: str | None = None, min_count: int | None = None) -> "Expr":
+        """
+        Variance (pandas', ddof=1) of the values there are, along time (var("30d")) or across symbols. Along time, NaN
+        where the window holds fewer than `min_count` values (pandas' min_periods; default 1).
+        """
+        from jet.methods import Aggregate
+
+        return Aggregate(self, "var", over, across, min_count)
+
+    def cov(self, other: Any, over: str, min_count: int | None = None) -> "Expr":
+        """
+        Per row along time, the covariance with `other` over the bars of the last `over`, as pandas'
+        rolling(window, min_periods=min_count).cov (ddof=1, over the bars where both have a value; min_count None: the
+        window's bars), e.g. x.cov(b, over="30d").
+        """
+        from jet.methods import RollingCov
+
+        if over is None:
+            raise ValueError('cov(...) is along time: cov(y, over="30d")')
+        return RollingCov(self, Expr.wrap(other), Length.of(over), min_count)
+
     def zscore(self, over: str, min_count: int | None = None) -> "Expr":
         """
         Rolling z-score along time per row: the value less its mean over the last `over`, over their std (pandas',

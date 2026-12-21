@@ -48,6 +48,37 @@ class TestAcrossSymbols:
         np.testing.assert_array_equal(got[[0, 2, 3]], want)
         assert np.isnan(got[1]).all()
 
+    @pytest.mark.parametrize("method", ["average", "min", "max", "first", "dense"])
+    @pytest.mark.parametrize("desc", [False, True])
+    @pytest.mark.parametrize("pct", [False, True])
+    def test_rank_with_ties_nan_and_inf_as_pandas(self, method, desc, pct):
+        from jet.methods import Rank
+
+        rng = np.random.default_rng(5)
+        v = rng.integers(0, 6, (30, 400)).astype(np.float64)  # - (symbols, bars): many ties
+        v[rng.random(v.shape) < 0.3] = np.nan
+        v[0, :50], v[1, 50:100], v[:, 7] = np.inf, -np.inf, np.nan  # - infinities, and a bar with no value
+        got = Rank.ranked(v, method, desc, pct)
+        want = pd.DataFrame(v.T).rank(axis=1, method=method, ascending=not desc, pct=pct).to_numpy().T
+        np.testing.assert_array_equal(got, want)
+
+    @pytest.mark.parametrize("how", ["sum", "mean", "count", "max", "min", "std", "var"])
+    @pytest.mark.parametrize("window, min_count", [(1, None), (24, None), (24, 5)])
+    def test_along_time_with_nan_inf_and_runs_as_pandas(self, how, window, min_count):
+        from jet.methods import Aggregate
+
+        rng = np.random.default_rng(11)
+        v = 1e6 + rng.normal(0, 1.0, (20, 600)).cumsum(axis=1)  # - (symbols, bars), far from 0: sums lose digits
+        v[1] = rng.normal(0, 1e-3, 600)  # - around 0, both signs
+        v[2, 100:200] = 3.25  # - a run of one value
+        v[3] = -np.abs(v[3])  # - all negative
+        v[rng.random(v.shape) < 0.2] = np.nan
+        v[4, 50:60], v[5, 300] = np.inf, -np.inf
+        least = min_count if min_count is not None else 0 if how == "count" else 1
+        got = Aggregate.rolled(v, how, window, least)
+        want = getattr(pd.DataFrame(v.T).rolling(window, min_periods=least), how)().to_numpy().T
+        np.testing.assert_array_equal(got, want)
+
     def test_quantile_across_and_along(self):
         closes = walk(4, 50)
         ev = evaluated(closes)
@@ -228,6 +259,25 @@ class TestLongerBars:
         want = pd.DataFrame(x.T).rolling(10, min_periods=8).corr(pd.DataFrame(y.T)).to_numpy().T
         np.testing.assert_allclose(got, want, rtol=1e-12)
         assert np.isnan(got[0, :7]).all() and not np.isnan(got[2, 39])
+
+    @pytest.mark.parametrize("window, min_count", [(1, None), (10, None), (10, 4)])
+    def test_cov_along_time_as_pandas_rolling(self, window, min_count):
+        # - pairs where either value is NaN or infinite are left out, as pandas' rolling cov leaves them
+        rng = np.random.default_rng(8)
+        x, y = walk(6, 300, seed=5), 1e3 + walk(6, 300, seed=6)
+        x[rng.random(x.shape) < 0.15], y[rng.random(y.shape) < 0.15] = np.nan, np.nan
+        x[1, 40:45], y[2, 100] = np.inf, -np.inf
+        ev = evaluated(x[:4])
+        got = ev.value(Array(x[:4], "x").cov(Array(y[:4], "y"), over=f"{window}h", min_count=min_count))
+        want = pd.DataFrame(x[:4].T).rolling(window, min_periods=min_count).cov(pd.DataFrame(y[:4].T)).to_numpy().T
+        np.testing.assert_array_equal(got, want)
+
+    def test_var_along_time_and_across(self):
+        x = walk(4, 60)
+        x[1, 20:30] = np.nan
+        ev = evaluated(x)
+        np.testing.assert_array_equal(ev.value(Array(x, "x").var("10h")), pd.DataFrame(x.T).rolling(10, min_periods=1).var().to_numpy().T)  # fmt: skip
+        np.testing.assert_allclose(ev.value(U.close.var(across="symbols"))[0], pd.DataFrame(x.T).var(axis=1).to_numpy(), rtol=1e-12)  # fmt: skip
 
     def test_ewm_halflife_as_pandas_in_bars(self):
         # - "10h" on 1h bars is pandas' halflife=10; a NaN still ages the weights (pandas' ignore_na=False)

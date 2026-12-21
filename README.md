@@ -122,7 +122,8 @@ read it.
 
 - Values: numbers, `Array(...)`, `+ - * / **`, `< <= > >= == !=`, `& | ~`, `iff(cond, a, b=nan)`. Expressions are
   kept in dicts and sets by identity.
-- Along time, per row: `x.lag(...)`, `x.ret(...)`, `x.diff(...)`, `x.sum / mean / count / max / min / std("1d")`,
+- Along time, per row: `x.lag(...)`, `x.ret(...)`, `x.diff(...)`, `x.sum / mean / count / max / min / std / var("1d")`,
+  `x.cov(y, over="30d")`, `x.corr(y, over="30d")`,
   `x.zscore(over="30d")` (rolling z-score: `(x - x.mean(over)) / x.std(over)`), `x.quantile(q, over="30d")`, `x.ewm(span= / alpha= / halflife=)` (`.std()` on a halflife one), `x.ffill()`,
   `x.fillna(value)`, `x.clip(lower, upper)`, `x.true_within(...)`, `x.between_time("09:30", "16:00", tz=...)`.
 - Per value: `x.log()`, `x.ceil()`, `x.notna()`, `x.isna()`, `x.isin([...])`.

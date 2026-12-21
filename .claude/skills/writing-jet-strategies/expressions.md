@@ -49,6 +49,8 @@ set's rows; numbers are computed on every row (in `expr(data)` NaN outside the s
 | `x.diff("1d")` | x - x.lag(length) |
 | `x.sum("1d")`, `x.mean("90d")`, `x.median("90d")`, `x.max("24h")`, `x.min("24h")`, `x.std("30d")`, `x.count("24h")` | over the last `over` of bars; `min_count=` values needed; std with ddof=1 |
 | `x.zscore(over="30d")` | rolling z-score, `(x - x.mean("30d")) / x.std("30d")`; `min_count=` as theirs |
+| `x.var("30d")`, `x.var(across="symbols")` | variance, ddof=1, as pandas; `min_count=` as std |
+| `x.cov(y, over="30d")` | pandas' rolling cov (ddof=1) over the bars where both have a value; `min_count=` bars needed (default: the window's bars, as `corr(y, over=)`) |
 | `x.quantile(q, over="30d")` | np.quantile's linear method over the window |
 | `x.ewm(span=)`, `x.ewm(alpha=)`, `x.ewm(halflife="90d")` | exponentially weighted mean: span / alpha as pandas' adjust=False, halflife as adjust=True; `start=`, `min_count=` |
 | `x.ewm(halflife="90d").std()` | pandas' ewm std (bias=False) |

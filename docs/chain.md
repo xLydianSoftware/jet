@@ -495,6 +495,21 @@ per refit with feature importances; the names `min_train=`, `run.trades()` / `ru
    scores against sklearn's roc_auc_score, accuracy_score, log_loss, r2_score and scipy's spearmanr, the importances
    against a model fitted by hand; the report reuses the refits. scikit-learn is a dev dependency (tests only).
 
+## Covariance and variance along time; ranks and windows in numba
+
+1. `x.cov(y, over="30d", min_count=None)` (Dmitry's spelling, for `(x * b).mean("30d") - m * b.mean("30d")`): per row,
+   pandas' `rolling(window, min_periods=min_count).cov(y)`, ddof=1 over the bars where both have a value; min_count
+   None is the window's bars, as pandas and as `x.corr(y, over=)` (jet.methods.RollingCov). `x.var(over=)` and
+   `x.var(across="symbols")` (Dmitry: "same for var"): pandas' var, ddof=1, as `std` (min_count default 1).
+2. Ranks across symbols (Rank.ranks) and windows along time (Aggregate.rolled: sum, mean, count, max, min, std, var)
+   are numba ports of pandas' own algorithms (window_aggregations.pyx: Kahan sums, Welford's variance, runs of one
+   value, the monotonic queue for max / min; infinities as NaN except for count); the median along time stays
+   pandas'. The cov is pandas' cov_func on those means. Results are pandas' to the bit.
+3. Check: tests/test_methods.py `test_rank_with_ties_nan_and_inf_as_pandas` (5 tie rules x desc x pct),
+   `test_along_time_with_nan_inf_and_runs_as_pandas` (7 statistics x windows x min_count),
+   `test_cov_along_time_as_pandas_rolling`, `test_var_along_time_and_across`, all with exact equality; besides,
+   2,920 random rolling cases and 840 random cov / var cases equal. Parity unchanged.
+
 ## Rolling z-score along time
 
 Agreed spelling (requested as written): `x.zscore(over=<length>, min_count=None)`, `over` required (no default;

@@ -116,22 +116,27 @@ class Fit(Expr):
         start = (window if window is not None else self.min_train.bars(data.bar_ns)) - 1
         out = np.full(y.shape, np.nan)
         grid = pd.to_datetime(data.grid)
+        # - the rows with every feature and a label, once, in bar order: a refit takes the slice of its window from
+        # - them instead of every (bar, symbol) cell of the data, most of them outside the set
+        has = np.isfinite(X).all(axis=-1)
+        bars, symbols = np.nonzero(has & np.isfinite(y))
+        Xv, yv, kv = X[bars, symbols], y[bars, symbols], known[bars, symbols]
         folds, importances, classifier = [], [], False
         for T in range(start, data.bars, every):
             lo = 0 if window is None else T - window + 1
-            Xt, yt, kt = X[lo : T + 1].reshape(-1, X.shape[-1]), y[lo : T + 1].reshape(-1), known[lo : T + 1].reshape(-1)  # fmt: skip
-            ok = np.isfinite(Xt).all(axis=1) & np.isfinite(yt) & (kt <= T)
+            a, b = np.searchsorted(bars, lo), np.searchsorted(bars, T, side="right")
+            ok = kv[a:b] <= T
             if not ok.any():
                 continue
-            model = copy.deepcopy(self.model).fit(Xt[ok], yt[ok].astype(bool) if boolean else yt[ok])
+            yt = yv[a:b][ok]
+            model = copy.deepcopy(self.model).fit(Xv[a:b][ok], yt.astype(bool) if boolean else yt)
             end = min(T + every, data.bars)
-            Xp = X[T:end]
-            rows = np.isfinite(Xp).all(axis=-1)
+            rows = has[T:end]
             block = np.full(rows.shape, np.nan)
             if rows.any():
-                block[rows], classifier = Fit.predicted(model, Xp[rows])
+                block[rows], classifier = Fit.predicted(model, X[T:end][rows])
             out[T:end] = block
-            trained = np.flatnonzero(ok) // X.shape[1] + lo
+            trained = bars[a:b][ok]
             fold = {"refit": grid[T], "train_from": grid[trained[0]], "train_to": grid[trained[-1]], "rows": int(ok.sum()), "test_from": grid[T], "test_to": grid[end - 1]}  # fmt: skip
             # - scored on the rows predicted whose label the data holds (known before its end)
             scored = np.isfinite(block) & np.isfinite(y[T:end]) & (known[T:end] < data.bars)

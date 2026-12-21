@@ -66,10 +66,64 @@ class Rank(Expr):
     method: str = "average"  # - pandas' tie rule: "average", "min", "max", "first" or "dense"
     pct: bool = False  # - True: ranks as fractions of the number of ranks
 
+    METHODS = ("average", "min", "max", "first", "dense")
+
     def evaluate(self, data: Any) -> np.ndarray:
-        v = Across.values(data, self.x)
-        ranked = pd.DataFrame(v.T).rank(axis=1, method=self.method, ascending=not self.desc, pct=self.pct)
-        return ranked.to_numpy().T
+        return Rank.ranked(Across.values(data, self.x), self.method, self.desc, self.pct)
+
+    @staticmethod
+    def ranked(v: np.ndarray, method: str, desc: bool, pct: bool) -> np.ndarray:
+        """
+        Per bar (column of `v`, symbols x bars), the ranks of its values as pandas' DataFrame.rank(axis=1) of v.T gives
+        them: NaN stays NaN, ties by `method`, the largest first with `desc`, with `pct` as fractions of the number of
+        values (of distinct values for "dense").
+        """
+        if method not in Rank.METHODS:
+            raise ValueError(f"rank(method={method!r}): one of {', '.join(Rank.METHODS)}")
+        return Rank.ranks(np.ascontiguousarray(v.T), Rank.METHODS.index(method), desc, pct).T
+
+    @staticmethod
+    @njit(cache=True, nogil=True)
+    def ranks(v: np.ndarray, method: int, desc: bool, pct: bool) -> np.ndarray:
+        bars, n = v.shape
+        out = np.full((bars, n), np.nan)
+        rows = np.empty(n, dtype=np.int64)
+        keys = np.empty(n)
+        for j in range(bars):
+            m = 0
+            for i in range(n):
+                if not np.isnan(v[j, i]):
+                    rows[m] = i
+                    keys[m] = -v[j, i] if desc else v[j, i]
+                    m += 1
+            if m == 0:
+                continue
+            # - stable: equal values keep their columns' order, the order "first" ranks them in
+            order = np.argsort(keys[:m], kind="mergesort")
+            groups, s = 0, 0
+            while s < m:
+                e = s
+                while e + 1 < m and keys[order[e + 1]] == keys[order[s]]:
+                    e += 1
+                groups += 1
+                for q in range(s, e + 1):
+                    if method == 0:
+                        r = (s + e) / 2.0 + 1.0
+                    elif method == 1:
+                        r = s + 1.0
+                    elif method == 2:
+                        r = e + 1.0
+                    elif method == 3:
+                        r = q + 1.0
+                    else:
+                        r = float(groups)
+                    out[j, rows[order[q]]] = r
+                s = e + 1
+            if pct:
+                total = float(groups) if method == 4 else float(m)
+                for q in range(m):
+                    out[j, rows[q]] /= total
+        return out
 
     def children(self) -> tuple[Expr, ...]:
         return (self.x,)
@@ -231,15 +285,15 @@ class Several(tuple):
 @dataclass(eq=False)
 class Aggregate(Expr):
     """
-    A sum, mean, count, max, min, std or median of the values there are (NaN skipped, as pandas): per row along time
-    over the bars of the last `over`, or per bar across the rows of the value's set (across="symbols"). With no value the
-    result is NaN, and a count is 0. std is pandas' (ddof=1): NaN with fewer than 2 values. A true / false value counts
-    as 1 / 0 and every row of it is counted. Along time, a window with fewer than `min_count` values gives NaN (pandas'
-    min_periods; None: 1, and 0 for a count).
+    A sum, mean, count, max, min, std, var or median of the values there are (NaN skipped, as pandas): per row along
+    time over the bars of the last `over`, or per bar across the rows of the value's set (across="symbols"). With no
+    value the result is NaN, and a count is 0. std and var are pandas' (ddof=1): NaN with fewer than 2 values. A true /
+    false value counts as 1 / 0 and every row of it is counted. Along time, a window with fewer than `min_count` values
+    gives NaN (pandas' min_periods; None: 1, and 0 for a count).
     """
 
     x: Expr  # - value aggregated
-    how: str  # - "sum", "mean", "count", "max", "min", "std" or "median" (along time)
+    how: str  # - "sum", "mean", "count", "max", "min", "std", "var" or "median" (along time)
     over: Any = None  # - window of time, e.g. "1d" (None: across symbols)
     across: str | None = None  # - "symbols" to aggregate across rows
     min_count: int | None = None  # - fewest values in a window for a result, along time
@@ -271,13 +325,183 @@ class Aggregate(Expr):
                         out = np.nanmax(v, axis=0)
                     case "min":
                         out = np.nanmin(v, axis=0)
+                    case "var":
+                        out = np.where(count > 1, np.nanvar(v, axis=0, ddof=1), np.nan)
                     case _:
                         out = np.where(count > 1, np.nanstd(v, axis=0, ddof=1), np.nan)
             return out[None, :]
         v = np.broadcast_to(np.asarray(data.value(self.x), dtype=np.float64), (data.n_symbols, data.bars))
         least = self.min_count if self.min_count is not None else 0 if self.how == "count" else 1
-        rolling = pd.DataFrame(v.T).rolling(self.over.bars(data.bar_ns), min_periods=least)
-        return getattr(rolling, self.how)().to_numpy().T
+        return Aggregate.rolled(v, self.how, self.over.bars(data.bar_ns), least)
+
+    ROLLED = ("sum", "mean", "count", "max", "min", "std", "var")
+
+    @staticmethod
+    def rolled(v: np.ndarray, how: str, window: int, least: int) -> np.ndarray:
+        """
+        Per row of `v` (symbols, bars), `how` over the last `window` bars as pandas' DataFrame(v.T).rolling(window,
+        min_periods=least) gives it, to the bit: pandas' own algorithms (window_aggregations.pyx: Kahan sums, Welford's
+        variance, the monotonic queue for max / min), with infinities as NaN except for count (pandas' _prep_values).
+        A median is pandas' itself.
+        """
+        if how not in Aggregate.ROLLED:
+            return getattr(pd.DataFrame(v.T).rolling(window, min_periods=least), how)().to_numpy().T
+        rows = np.ascontiguousarray(v)
+        if how == "count":
+            return Aggregate.rolled_count(rows, window, least)
+        rows = np.where(np.isinf(rows), np.nan, rows)
+        if how in ("max", "min"):
+            return Aggregate.rolled_extreme(rows, window, least, how == "max")
+        return Aggregate.rolled_moments(rows, window, least, Aggregate.ROLLED.index(how))
+
+    @staticmethod
+    @njit(cache=True, nogil=True)
+    def rolled_count(v: np.ndarray, window: int, least: int) -> np.ndarray:
+        # - pandas counts with roll_sum over notna(x): every bar in the window is an observation for min_periods
+        rows, n = v.shape
+        out = np.empty((rows, n))
+        for r in range(rows):
+            count = 0
+            for i in range(n):
+                if not np.isnan(v[r, i]):
+                    count += 1
+                if i >= window and not np.isnan(v[r, i - window]):
+                    count -= 1
+                bars = min(i + 1, window)
+                out[r, i] = 0.0 if bars == 0 == least else float(count) if bars >= least else np.nan
+        return out
+
+    @staticmethod
+    @njit(cache=True, nogil=True)
+    def rolled_extreme(v: np.ndarray, window: int, least: int, largest: bool) -> np.ndarray:
+        # - pandas' _roll_min_max_variable: indices of candidates in a queue, the extreme at its front
+        rows, n = v.shape
+        out = np.empty((rows, n))
+        queue = np.empty(n, dtype=np.int64)
+        for r in range(rows):
+            head, tail, nobs = 0, 0, 0
+            for i in range(n):
+                x = v[r, i]
+                if x == x:
+                    nobs += 1
+                    a = x
+                else:
+                    a = -np.inf if largest else np.inf
+                while tail > head:
+                    b = v[r, queue[tail - 1]]
+                    if (a >= b if largest else a <= b) or b != b:
+                        tail -= 1
+                    else:
+                        break
+                queue[tail] = i
+                tail += 1
+                start = i + 1 - window
+                while tail > head and queue[head] <= start - 1:
+                    head += 1
+                if start - 1 >= 0 and v[r, start - 1] == v[r, start - 1]:
+                    nobs -= 1
+                out[r, i] = v[r, queue[head]] if tail > head and nobs >= least else np.nan
+        return out
+
+    @staticmethod
+    @njit(cache=True, nogil=True)
+    def rolled_moments(v: np.ndarray, window: int, least: int, how: int) -> np.ndarray:
+        # - pandas' roll_sum (how 0), roll_mean (1), roll_var with ddof=1 then zsqrt (5) or not (6), as
+        # - window_aggregations.pyx computes them: values added and removed with Kahan compensation, runs of one value
+        # - given exactly
+        rows, n = v.shape
+        out = np.empty((rows, n))
+        minp = max(least, 1) if how != 0 else least
+        for r in range(rows):
+            nobs = 0
+            neg = 0
+            total = add = remove = 0.0
+            mean = ssqdm = 0.0
+            same = 0
+            prev = 0.0
+            for i in range(n):
+                s = max(0, i + 1 - window)
+                if i == 0 or s >= i:
+                    # - a fresh window: pandas' setup when the window does not overlap the one before
+                    prev = v[r, s]
+                    same = 0
+                    nobs = neg = 0
+                    total = add = remove = mean = ssqdm = 0.0
+                    lo = s
+                else:
+                    # - the bar leaving the window, once it is full
+                    lo = i
+                    x = v[r, s - 1] if s > 0 else np.nan
+                    if x == x:
+                        nobs -= 1
+                        if how >= 5:
+                            if nobs:
+                                before = mean - remove
+                                y = x - remove
+                                t = y - mean
+                                remove = t + mean - y
+                                mean = mean - t / nobs
+                                ssqdm = ssqdm - (x - before) * (x - mean)
+                            else:
+                                mean = ssqdm = 0.0
+                        else:
+                            y = -x - remove
+                            t = total + y
+                            remove = t - total - y
+                            total = t
+                            if how == 1 and np.signbit(x):
+                                neg -= 1
+                for j in range(lo, i + 1):
+                    x = v[r, j]
+                    if x == x:
+                        nobs += 1
+                        if x == prev:
+                            same += 1
+                        else:
+                            same = 1
+                        prev = x
+                        if how >= 5:
+                            before = mean - add
+                            y = x - add
+                            t = y - mean
+                            add = t + mean - y
+                            mean = mean + t / nobs if nobs else 0.0
+                            ssqdm = ssqdm + (x - before) * (x - mean)
+                        else:
+                            y = x - add
+                            t = total + y
+                            add = t - total - y
+                            total = t
+                            if how == 1 and np.signbit(x):
+                                neg += 1
+                if how == 0:
+                    if nobs == 0 == minp:
+                        out[r, i] = 0.0
+                    elif nobs >= minp:
+                        out[r, i] = prev * nobs if same >= nobs else total
+                    else:
+                        out[r, i] = np.nan
+                elif how == 1:
+                    if nobs >= minp and nobs > 0:
+                        m = total / nobs
+                        if same >= nobs:
+                            m = prev
+                        elif neg == 0 and m < 0:
+                            m = 0.0
+                        elif neg == nobs and m > 0:
+                            m = 0.0
+                        out[r, i] = m
+                    else:
+                        out[r, i] = np.nan
+                else:
+                    if nobs >= minp and nobs > 1:
+                        var = 0.0 if same >= nobs else ssqdm / (nobs - 1.0)
+                        out[r, i] = var if how == 6 else np.sqrt(var) if var >= 0 else 0.0
+                    elif nobs >= minp and nobs == 1:
+                        out[r, i] = np.nan
+                    else:
+                        out[r, i] = np.nan
+        return out
 
     def children(self) -> tuple[Expr, ...]:
         return (self.x,)
@@ -366,6 +590,48 @@ class RollingCorr(Expr):
 
     def __repr__(self) -> str:
         return f"{self.x!r}.corr({self.y!r}, over={self.over.text!r}, min_count={self.min_count})"
+
+
+@dataclass(eq=False)
+class RollingCov(Expr):
+    """
+    Per row along time, pandas' rolling covariance (ddof=1) of two values over the bars of the last `over`, with at
+    least `min_count` bars (None: the window's bars), to the bit: pandas' cov_func, (mean of x y - mean of x x mean of
+    y) x n / (n - 1) over the n bars where both have a value, its means rolled as pandas rolls them (Aggregate.rolled).
+    """
+
+    x: Expr  # - first value
+    y: Expr  # - second value
+    over: Length  # - window of time, e.g. "30d"
+    min_count: int | None = None  # - fewest bars in the window for a result (None: the window's bars)
+
+    def evaluate(self, data: Any) -> np.ndarray:
+        n = self.over.bars(data.bar_ns)
+        shape = (data.n_symbols, data.bars)
+        a = np.broadcast_to(np.asarray(data.value(self.x), dtype=np.float64), shape)
+        b = np.broadcast_to(np.asarray(data.value(self.y), dtype=np.float64), shape)
+        return RollingCov.rolled(a, b, n, n if self.min_count is None else self.min_count)
+
+    @staticmethod
+    def rolled(a: np.ndarray, b: np.ndarray, window: int, least: int) -> np.ndarray:
+        # - pandas pairs the two (x + 0 * y), then turns infinities into NaN (_prep_values)
+        with np.errstate(invalid="ignore"):
+            x, y = a + 0.0 * b, b + 0.0 * a
+        x, y = np.where(np.isinf(x), np.nan, x), np.where(np.isinf(y), np.nan, y)
+        both = (~np.isnan(x + y)).astype(np.float64)
+        with np.errstate(all="ignore"):
+            # - the product is rolled as it is (pandas does not turn its infinities into NaN)
+            mean_xy = Aggregate.rolled_moments(np.ascontiguousarray(x * y), window, least, 1)
+            mean_x = Aggregate.rolled_moments(x, window, least, 1)
+            mean_y = Aggregate.rolled_moments(y, window, least, 1)
+            count = Aggregate.rolled_moments(both, window, 0, 0)
+            return (mean_xy - mean_x * mean_y) * (count / (count - 1))
+
+    def children(self) -> tuple[Expr, ...]:
+        return (self.x, self.y)
+
+    def __repr__(self) -> str:
+        return f"{self.x!r}.cov({self.y!r}, over={self.over.text!r}, min_count={self.min_count})"
 
 
 @dataclass(eq=False)
