@@ -312,14 +312,18 @@ taken already gives the run its position (or the next one free). tests/test_resu
 ## Buys raised to the venue's minimum
 
 `ladder(..., raise_to_min=True)` (agreed: the name is Dmitry's choice of the proposed one). A first bid or an add whose
-size is under the venue's minimum, the larger of the minimum size and the minimum notional at the mid price (Qubx's
-get_min_size, jet.engine.exchange least_size), is sent at that minimum rounded up to the lot (Instrument.round_size_up)
-instead of being refused; an add's remainder under the minimum size is raised too, not skipped. The adds keep their
-sizes from the first bid's notional, not from a raised first bid. Qubx's own sizing already rounds an order up by one
-lot when that reaches the minimum (_adjust_size); raise_to_min matters for a buy short of it by more. Sales are not
-raised: a reducing order on a derivative only needs a lot. Checked against a Qubx strategy sizing its buys the same way
-at a capital of 150, where every first bid is more than a lot under the minimums (tests/test_ladder.py
-`TestLadderRaisedToMinimum`; without it no ladder starts).
+size, rounded down to the lot as Qubx sends it, is under the venue's minimum is sent at that minimum rounded up to the
+lot (Instrument.round_size_up) instead of being refused; an add's remainder under the minimum size is raised too, not
+skipped. The minimum is the largest of the minimum size, the minimum notional at the mid price (Qubx's get_min_size,
+jet.engine.exchange least_size) and the minimum notional at the bid's own price on the tick grid: the venue checks the
+order's limit price, so a bid under the mid sized at the mid's minimum is refused live (Binance -4164), though Qubx's
+simulation takes it. The adds keep their sizes from the first bid's notional, not from a raised first bid. Qubx's own
+sizing already rounds an order up by one lot when that reaches the minimum (_adjust_size); raise_to_min matters for a
+buy short of it by more. Sales are not raised: a reducing order on a derivative only needs a lot. Checked against a
+Qubx strategy sizing its buys the same way at a capital of 150, where every first bid is more than a lot under the
+minimums (tests/test_ladder.py `TestLadderRaisedToMinimum`; without it no ladder starts). Its ETHUSDT starts at 20, so
+a lot is 0.1 % of the 20 minimum and every raised ETHUSDT bid comes out larger at its own price than at the mid (all
+10 ETHUSDT fills differ with the mid's minimum).
 
 ## Days on daily bars of a session calendar
 

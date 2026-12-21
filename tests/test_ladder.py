@@ -70,7 +70,7 @@ class PlannedLadder(IStrategy):
     half_after: str = "40min"  # - time after the first fill when half the position is sold
     all_after: str = "90min"  # - time after the first fill when the rest is sold
     max_positions: int = 1  # - maximum number of ladders open at once
-    # - True: a buy under the venue's minimum (ctx.get_min_size) is sent at the minimum, rounded up to the lot
+    # - True: a buy under the venue's minimum, at its own price and at the mid, is sent at it, rounded up to the lot
     raise_to_min: bool = False
     _symbols: dict  # - ladder state per instrument
     _tags: dict[str, tuple[str, int]]  # - kind (first, add, take, sell) and add level of each order, by client order id
@@ -185,7 +185,7 @@ class PlannedLadder(IStrategy):
             rest = x.level_qty[k] - x.level_filled[k]
             if rest < i.min_size and not self.raise_to_min:
                 continue
-            order = self._send(ctx, i, self._buy(ctx, i, rest), x.level_price[k], ("add", k))
+            order = self._send(ctx, i, self._buy(ctx, i, rest, x.level_price[k]), x.level_price[k], ("add", k))
             if order is None:
                 continue
             x.level_order[k] = order
@@ -203,13 +203,13 @@ class PlannedLadder(IStrategy):
     def _first_bid(self, ctx: IStrategyContext, i: Instrument, x: SymbolLadder, price: float, notional: float) -> None:
         if self._live(ctx, i, x.first):
             ctx.cancel_order(client_order_id=x.first.client_order_id)
-            order = self._send(ctx, i, self._buy(ctx, i, notional / price), price, ("first", 0))
+            order = self._send(ctx, i, self._buy(ctx, i, notional / price, price), price, ("first", 0))
             if order is not None:
                 x.first, x.notional = order, notional
             return
         x.add_filled = [0.0] * len(self.levels)
         x.notional, x.entry_made = notional, True
-        x.first = self._send(ctx, i, self._buy(ctx, i, notional / price), price, ("first", 0))
+        x.first = self._send(ctx, i, self._buy(ctx, i, notional / price, price), price, ("first", 0))
         if x.first is None:
             x.notional = np.nan
 
@@ -224,9 +224,14 @@ class PlannedLadder(IStrategy):
             self._tags[order.client_order_id] = tag
         return order
 
-    def _buy(self, ctx: IStrategyContext, i: Instrument, amount: float) -> float:
-        least = ctx.get_min_size(i, amount)
-        return i.round_size_up(least) if self.raise_to_min and amount < least else amount
+    def _buy(self, ctx: IStrategyContext, i: Instrument, amount: float, price: float) -> float:
+        # - the venue checks the minimum notional at the order's own limit price, Qubx's get_min_size at the mid
+        if not self.raise_to_min:
+            return amount
+        least = max(ctx.get_min_size(i, amount), i.min_size)
+        if i.min_notional > 0:
+            least = max(least, i.min_notional / (i.round_price_down(price) * i.quantity_multiplier))
+        return amount if i.round_size_down(amount) >= least else i.round_size_up(least)
 
     def _done(self, i: Instrument, x: SymbolLadder, k: int) -> bool:
         return x.level_qty[k] - x.level_filled[k] < i.lot_size / 2 or x.level_filled[k] >= x.level_qty[k]
@@ -287,8 +292,9 @@ class TestLadder:
 
 class TestLadderRaisedToMinimum(TestLadder):
     # - 150 of capital: first bids of 15, more than a lot under BTCUSDT's 50 and ETHUSDT's 20 minimums (Qubx rounds an
-    # - order up by one lot when that reaches the minimum, and refuses it otherwise)
-    panel = Panel(seed=5, capital=150.0)
+    # - order up by one lot when that reaches the minimum, and refuses it otherwise). ETHUSDT at 20: its lot is 0.1 % of
+    # - the minimum, so the minimum at a bid's own price (0.2 % to 0.8 % under the mid) is lots above the mid's
+    panel = Panel(seed=5, capital=150.0, prices=(30_000.0, 20.0))
 
     def test_fills_equal_to_qubx(self) -> None:
         qubx = self.panel.qubx(PlannedLadder(plan=self.decisions(), capital=self.panel.capital, raise_to_min=True))

@@ -1,6 +1,6 @@
 [project]
 name = "jetx"
-version = "0.1.0"
+version = "0.2.0"
 description = "Trading strategies written as expressions over (time, symbol), simulated bar by bar on plain arrays with Qubx's fills"
 authors = [{ name = "Dmitry Marienko", email = "dmitry.ema@gmail.com" }]
 readme = "README.md"
