@@ -17,6 +17,9 @@ Reference files next to this one, read them when a stage needs more than the tab
 - `indicators.md`: Qubx's `ta.*` indicators, their arguments and outputs, jet's own, the numba plugins.
 - `trading.md`: tactics, sizings, exits, costs, accounts, `load(...)`, `simulate(...)` settings, results.
 
+Worked research examples (IC along time and across symbols, a cross-section strategy, a model with `fit`) are in the
+repo's `demo/1.0 Examples.ipynb`.
+
 In a notebook, `import jet` then `%jet` puts Qubx's setup and every jet name in it. The repo's `README.md` ("Built so far") lists every spelling; `docs/chain.md` gives details and the Qubx check behind
 each. Run scripts with `uv run python script.py` from the repo root, or in a kernel named jet.
 
@@ -57,7 +60,8 @@ version valid then.
 | close positions of coins that leave | `universe.if_has_position_then("close")` (default: kept until flat) |
 
 **2. Data**: everything the strategy reads goes into `load(...)`: `quote_volume=True`, `funding=True`,
-`caps=True` with `aux=`, `volumes=True`, `fields=(...)`. Load from before the first trading day for the longest
+`caps=True` with `aux=`, `volumes=True`, `fields=(...)` (any column of the store's tables by its name there; a name
+it lacks raises listing every table and its columns). Load from before the first trading day for the longest
 lookback, and at least one bar past the last one: the data's last bar has no decision, so values read at decisions
 (indicators) are NaN there; `simulate(stop=)` ends the decisions (`trading.md`).
 
@@ -68,7 +72,7 @@ lookback, and at least one bar past the last one: the data's last bar has no dec
 | 7-day return / change | `close.ret("7d")`, `x.diff("1d")` |
 | EMA, RSI, ATR, any Qubx indicator (periods in bars) | `ta.ema(close, 48)`, `ta.rsi(close, 14)`, `ta.atr(U.ohlc(), 14)`; with `simulate(warmup=)` at least the longest period |
 | crosses above / below | `above, was = fast > slow, fast.lag("1h") > slow.lag("1h")`; `iff(above & ~was, 1, iff(~above & was, -1))` |
-| z-score over 30 days | `(x - x.mean("30d")) / x.std("30d")` |
+| z-score over 30 days | `x.zscore(over="30d")`, i.e. `(x - x.mean("30d")) / x.std("30d")` |
 | rank / demean / z-score across the universe | `x.rank(across="symbols", desc=True)`, `x - x.mean(across="symbols")` |
 | top 5 long, bottom 5 short, others flat | `iff(x.rank(across="symbols", desc=True) <= 5, 1, iff(x.rank(across="symbols") <= 5, -1, 0))` |
 | only when RSI is under 30 | `iff(ta.rsi(close, 14) < 30, 1)` (NaN elsewhere: no new target) |
@@ -163,4 +167,8 @@ print(run); w(data)          # - check a value: bars x symbols, NaN outside the 
 | `simulate(warmup=)` | history a symbol's series starts with when it joins: Qubx indicators are built on it, so give at least the longest indicator period (default only 2 bars at 1h and above); the data must start that much earlier |
 | `top20.ohlc()` raises | a `perps(...) >> top(...)` chain has fields (`.close`) but no `.ohlc()`: `ta.atr(U.ohlc(), 14)` on the base set |
 | `expr(data)` | call the expression: `w(data)`; `w(data, at="@00:00:01")` as a decision at that time reads it |
+| A variant of a chain (another size, another top) | `variant = baseline.replace(size=0.005)`: a step's or the tactic's name replaces it (`replace(top=top(...))`), any other name is an argument of the one step or tactic that has it; the steps not changed are shared |
+| `simulate(..., stop=...)` | ends the decisions only: positions open then stay open (marked at each close) and the run's report goes on to the data's end. For a period ending there, load data ending there (`load(..., stop=...)`; its stop is exclusive) |
+| `... reads fields off 2 sets ... across which?` on `S.time` | `S.time` with S built from another set's fields (`(U.quote_volume...rank(...) <= 40).at(...)`) counts that set too. The time is the same for every row at a bar: rank `-S.listed_at` for the time since listing |
+| A model trained on every hour, decided once a day | the label only on the bars the decisions read: `label.between_time("23:00", "23:00")` for `at("@00:00:01")` on 1h bars (24 times fewer rows; `fit` in `expressions.md`) |
 | A spelling not in the README | ask before inventing one; jet's names are agreed with its owner |

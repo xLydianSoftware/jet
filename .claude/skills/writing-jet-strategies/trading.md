@@ -7,7 +7,9 @@ strategy = universe >> at(...) >> entry_by(tactic, ...) >> hedge(...) >> exit_by
 ```
 
 Only `universe` and `entry_by` are needed. A universe is a set, a true / false value over one, `perps(v) >> top(...)`,
-or `U.select(...)`.
+or `U.select(...)`. A variant: `baseline.replace(size=0.005)` or `baseline.replace(top=top(30, ...))` (a step's or the
+tactic's name replaces it, another name is an argument of the one step or tactic that has it, and a name several have
+raises asking for the step; unchanged steps shared).
 
 | Step | Arguments | What |
 |---|---|---|
@@ -25,7 +27,7 @@ or `U.select(...)`.
 |---|---|---|
 | `market(target, band=0.0, to_edge=False)` | `target = side * sizing` | trades the gap to the target at the market (taker) at each decision with a new target; side 0 closes, NaN does nothing. `band=b`: a target within b average sizes of the position is not traded; `to_edge=True` moves to the band's edge (daily bars) |
 | `limit(target, price="close", code=None)` | `Stagger(...)` or a target | one limit order at each decision for the gap; what is left of the last is cancelled first |
-| `ladder(entry, size, first_below, adds=(), compound=False)` | `entry` a condition; `size` a fraction of capital; `adds=[(level, multiple), ...]` | a first bid `first_below` under the close where `entry` holds, adds below the first fill; fills as maker when the bar's low reaches them |
+| `ladder(entry, size, first_below, adds=(), compound=False, raise_to_min=False)` | `entry` a condition; `size` a fraction of capital; `adds=[(level, multiple), ...]` | a first bid `first_below` under the close where `entry` holds, adds below the first fill; fills as maker when the bar's low reaches them. `raise_to_min=True`: a bid or add under the venue's minimum (minimum size, or minimum notional at its own price) is sent at the minimum, rounded up to the lot, instead of being refused |
 | `stops(long=None, short=None, active=True, per_side=None, per=None, oco=False) * sizing` | levels as expressions | stop orders to enter, resting while `active` holds on a flat symbol, filling at the level |
 | `pairs(side, enter, leave, size=FixedLeverage(x), execution="future_spread")` | with `entry_by(..., unique_legs=True)` and `at(..., after="open")` | the two rows of one asset on two exchanges, long one and short the other, opened and closed together with the same quantity |
 
@@ -80,7 +82,9 @@ run = simulate(data, strategy, start="2026-09-01", capital=100_000)          # -
 runs = simulate(data, a=strategy, b=variant, start="2026-09-01")             # - several on one simulator: Results
 ```
 
-`SimulationSettings` / `simulate` keywords: `start` (first bar to trade; bars before are history), `stop`,
+`SimulationSettings` / `simulate` keywords: `start` (first bar to trade; bars before are history), `stop` (no decisions
+on bars opening at or after it; open positions stay and the report runs to the data's end: to end there, load data
+ending there),
 `capital` (a number, or `{"BINANCE.UM": 50_000, "HYPERLIQUID.F": 50_000}` for one account per exchange),
 `transfers=dict(every="1h", imbalance=0.3, min_amount=15)` (between those accounts), `instruments` (symbols in the
 universe before its first change), `warmup` (history a joining symbol starts with), `indent="5s"` (a bar's first

@@ -13,7 +13,7 @@ session calendar ("XNAS") a day counts sessions. NaN is "no value": methods skip
 | `U[condition]` | rows where a condition holds at each bar (over Instrument fields alone: once per row) |
 | `U[frame]` | dated lists: a frame of date and symbol, a series of lists by date, or a true / false frame of dates by symbols |
 | `U + V` | both sets; over several exchanges the rows are "EXCHANGE:SYMBOL" |
-| `U.select(n, by, join=, stay=, stay_to=, distinct=, over="60d", residual=True, after="30d", returns=, read_at="@00:01")` | the n rows chosen each day by `by`, largest first, with join / stay filters; `distinct` drops near-duplicates by return correlation; `rule.on(data)` gives the dated set |
+| `U.select(n, by, join=, stay=, stay_to=, distinct=, distinct_from=0, over="60d", residual=True, after="30d", returns=, read_at="@00:01")` | the n rows chosen each day by `by`, largest first, with join / stay filters; `distinct` drops near-duplicates by return correlation, never the first `distinct_from` of the order (`distinct_from=10`: the 10 largest stay); `rule.on(data)` gives the dated set |
 | `perps(venue) >> top(n, by=MarketCap(stamps=7), every="1d at 00:00:30")` | the n largest by market cap, rebuilt every n days / weeks (`"2w on SUN at 00:00"`) / months / quarters / years |
 | `U.close`, `U.open`, `U.high`, `U.low`, `U.volume`, `U.quote_volume` | bars; `quote_volume` needs `load(quote_volume=True)` |
 | `U.funding_rate`, `U.funding_payment`, `U.funding_interval_hours` | last rate paid (held) / rate on each payment's bar (NaN between) / hours it was paid for; `load(funding=True)` |
@@ -56,7 +56,7 @@ set's rows; numbers are computed on every row (in `expr(data)` NaN outside the s
 | `x.ewm(halflife="90d").std()` | pandas' ewm std (bias=False) |
 | `x.ffill()` | a NaN replaced by the last value before it |
 | `x.true_within("6h")` | true where x was true at this bar or up to that long before |
-| `x.between_time("09:30", "16:00", tz="America/New_York")` | the value on the bars opening in that window, NaN on the others |
+| `x.between_time("09:30", "16:00", tz="America/New_York")` | the value on the bars opening in that window, NaN on the others (tz None: UTC) |
 | `x.corr(y, over="30d")` | Pearson's correlation per row over the window |
 
 ## Across the rows of the value's set, per bar
@@ -109,8 +109,10 @@ code). `position.open_price`, `position.avg_price`, `position.qty`, `position.ag
 
 ## Checking a value
 
-`x(data)`: a table of bars by symbol as a run computes it (NaN outside the rows of the set it is read off).
-`x(data, at="@00:00:01")`: as the decision at that time just after each bar's open reads it.
+`x(data)`: a table of bars by symbol (NaN outside the rows of the set it is read off), every bar read whole: a row of a
+store table (`load(fields=...)`) is on its own bar, where a run's decision inside the bar reads the bar before's (the
+row is known at its bar's close). `x(data, at="@00:00:01")`: what the decision at that time just after each bar's open
+reads, a row per decision's bar.
 
 ## IC of a value (research only)
 
@@ -141,4 +143,6 @@ until the next. `p` is an expression a chain can read: a classifier's probabilit
 regressor's prediction; NaN before the first refit. `p.report(data).summary()`: per refit train_from, train_to, rows,
 test_from, test_to, test_rows and auc / accuracy / log_loss (classifier) or ic / r2 (regressor); chart of the mean
 importances (`feature_importances_` or `coef_`); `.importances` refits x features. Check predictions with
-`p.ic(r)(data)`.
+`p.ic(r)(data)`. With daily decisions on hourly bars, train on the bars the decisions read:
+`label = r.rank(across="symbols", pct=True).between_time("23:00", "23:00")` for `at("@00:00:01")` (otherwise every
+hour trains, 24 times the rows). A full example: `demo/1.0 Examples.ipynb`, section `fit`.

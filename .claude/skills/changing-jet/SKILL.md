@@ -47,6 +47,7 @@ case 1's expected trades, private names "none". Then:
 
 - `docs/chain.md`: what was built, the agreement, and the test that checks it.
 - `README.md` "Built so far": the spelling in its table or list.
+- The writing-jet-strategies skill in `.claude/skills/`: a new spelling in its table, a new trap in Traps.
 - Commit and push only when the owner says so; no attribution lines in the message.
 
 ## Common mistakes
@@ -58,3 +59,5 @@ case 1's expected trades, private names "none". Then:
 | Only `pytest` | `parity.sh`: the private strategy comparisons are where a jet change shows |
 | A test comparing the new code with a copy of itself | Compare with pandas / numpy / Qubx |
 | Committing because the work is finished | Wait for "commit" |
+| Speeding up a pandas computation with code that is close to it | Port pandas' own algorithm; test equality to the bit (`assert_array_equal`) on ties, NaN, infinities and runs of one value, then parity |
+| Estimating a speedup from a profile of another call | Time the slow case itself before and after; a profiler inflates many small calls |
