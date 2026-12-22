@@ -39,7 +39,7 @@ reference without a Qubx check behind it.
 
 ```bash
 uv run pytest -q                                      # - while working, from the repo root
-bash ~/projects/jet-cases/scripts/parity.sh <label>   # - after each change; runs on ~/devs/jet: bring a worktree's change there first
+bash ~/projects/jetlab/scripts/parity.sh <label>   # - after each change; runs on ~/devs/jet: bring a worktree's change there first
 ```
 
 parity.sh must show: all tests pass, every private strategy comparison with 0 differences and its expected fills,
