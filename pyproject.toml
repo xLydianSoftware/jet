@@ -21,7 +21,7 @@ dependencies = [
     "pandas>=2.2",
     "numba>=0.60",
     "pyarrow>=15",
-    "qubx[connectors]>=5.11.0",
+    "qubx[connectors]>=5.11.2",
     "exchange-calendars>=4.5",
 ]
 
@@ -31,8 +31,8 @@ Repository = "https://github.com/xLydianSoftware/jet"
 
 [project.optional-dependencies]
 # - Qubx's charts and tearsheets (and its %qubxd notebook setup); Qubx's iceberg storage
-viz = ["qubx[viz]>=5.11.0"]
-iceberg = ["qubx[iceberg]>=5.11.0"]
+viz = ["qubx[viz]>=5.11.2"]
+iceberg = ["qubx[iceberg]>=5.11.2"]
 
 [build-system]
 requires = ["poetry-core>=1.9.0"]
@@ -56,7 +56,7 @@ index-url = "https://pypi.org/simple"
 prerelease = "allow"
 
 [tool.uv.sources]
-qubx = { git = "https://github.com/xLydianSoftware/Qubx.git", tag = "v5.11.0" }
+qubx = { git = "https://github.com/xLydianSoftware/Qubx.git", tag = "v5.11.2" }
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

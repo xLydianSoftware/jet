@@ -64,10 +64,19 @@ class Expr:
         ev = Simulator(data, SimulationSettings()).evaluation(Slots())
         ev.need(tuple({id(n): n for n in self.nodes() if isinstance(n, (Qubx, QubxOutput, TakerImbalance))}.values()))
         shape, index = (data.n_symbols, data.bars), pd.to_datetime(data.grid)
+        # - on daily bars of a session calendar a run works on the sessions laid end to end (MarketData.on_sessions)
+        laid = ev.data.laid_from
         if at is None:
             ev.whole_bars = True
-            v = self.on_its_rows(ev, np.broadcast_to(np.asarray(ev.value(self)), shape))
+            v = self.on_its_rows(ev, np.broadcast_to(np.asarray(ev.value(self)), (ev.data.n_symbols, ev.data.bars)))
+            if laid is not None:
+                # - each session's value back on its own day of the data, no value on the days between
+                full = np.zeros(shape, dtype=np.bool_) if v.dtype == np.bool_ else np.full(shape, np.nan)
+                full[:, laid[1]] = v
+                v = full
             return pd.DataFrame(v.T, index=index, columns=list(data.symbols))
+        if laid is not None:
+            raise NotImplementedError(f"{self!r}(data, at=...) on daily bars of a session calendar is not built")
         fires = Times.between(at, int(data.grid[0]), int(data.grid[-1]) + data.bar_ns - 1)
         into = set(((fires - data.grid[0]) % data.bar_ns).tolist())
         if len(into) != 1 or next(iter(into)) >= ev.offsets[0]:

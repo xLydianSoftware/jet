@@ -278,7 +278,7 @@ class Loader:
         made = [picked.get((e, s)) if v is None else None for (_, e, s), v in zip(named, venue)]
         lacking = [n for (n, _, _), v, m in zip(named, venue, made) if v is None and (m is None or m._sizes is None)]
         if lacking:
-            raise ValueError(f"no instrument in Qubx's lookup for {lacking}: pick them by symbol from a set with their sizes, e.g. exchanges.stocks(exchange, calendar=, tick_size=, lot_size=, min_size=, min_notional=)[symbols]")  # fmt: skip
+            raise ValueError(f"no instrument in Qubx's lookup for {lacking}: pick them by symbol from a set with their sizes, e.g. exchanges.stocks(exchange, calendar=, tick_size=, lot_size=, min_size=, min_notional=)[symbols] or exchanges.cfd(exchange, calendar=, tick_size=, lot_size=, min_size=, min_notional=)[symbols]")  # fmt: skip
         calendars = {m._calendar for m in made if m is not None}
         if len(calendars) > 1 or (calendars and several):
             raise NotImplementedError(f"rows the lookup lacks on several calendars or exchanges ({sorted(map(str, calendars))}): not built")  # fmt: skip

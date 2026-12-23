@@ -121,6 +121,10 @@ class Evaluation:
         return self.data.exchange
 
     @property
+    def market_type(self) -> str | None:
+        return self.data.market_type
+
+    @property
     def exchanges(self) -> tuple[str, ...] | None:
         return self.data.exchanges
 

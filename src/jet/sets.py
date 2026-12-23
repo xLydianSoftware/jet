@@ -479,16 +479,24 @@ class Exchanges:
         Stocks of `exchange`. Qubx's lookup holds none: a load reads the rows picked by symbol,
         exchanges.stocks("NASDAQ", ...)[symbols], with these sizes (the same for each) and session calendar, e.g. "XNAS".
         """
-        sizes = (tick_size, lot_size, min_size, min_notional)
-        if any(v is None for v in sizes) and any(v is not None for v in sizes):
-            raise ValueError("exchanges.stocks(...): give all four sizes, tick_size, lot_size, min_size and min_notional, or none")  # fmt: skip
-        return Listed(exchange, "STOCK", _sizes=None if tick_size is None else tuple(float(v) for v in sizes), _calendar=calendar)  # fmt: skip
+        return Listed(exchange, "STOCK", _sizes=Exchanges.sizes("stocks", tick_size, lot_size, min_size, min_notional), _calendar=calendar)  # fmt: skip
 
-    def cfd(self, exchange: str) -> Listed:
+    def cfd(self, exchange: str, calendar: str | None = None, tick_size: float | None = None, lot_size: float | None = None, min_size: float | None = None, min_notional: float | None = None) -> Listed:  # fmt: skip
         """
-        Contracts for difference of `exchange`.
+        Contracts for difference of `exchange`. Where Qubx's lookup holds none (e.g. Dukascopy), a load reads the rows
+        picked by symbol, exchanges.cfd("DUKASCOPY", ...)["XAUUSD"], with these sizes (the same for each) and session
+        calendar, as stocks.
         """
-        return Listed(exchange, "CFD")
+        return Listed(exchange, "CFD", _sizes=Exchanges.sizes("cfd", tick_size, lot_size, min_size, min_notional), _calendar=calendar)  # fmt: skip
+
+    @staticmethod
+    def sizes(what: str, *sizes: float | None) -> tuple[float, float, float, float] | None:
+        """
+        tick_size, lot_size, min_size and min_notional as given to exchanges.<what>(...): all four, or none (None).
+        """
+        if any(v is None for v in sizes) and any(v is not None for v in sizes):
+            raise ValueError(f"exchanges.{what}(...): give all four sizes, tick_size, lot_size, min_size and min_notional, or none")  # fmt: skip
+        return None if sizes[0] is None else tuple(float(v) for v in sizes)
 
 
 exchanges = Exchanges()

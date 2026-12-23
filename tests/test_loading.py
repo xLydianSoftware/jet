@@ -158,9 +158,46 @@ class TestRowsTheLookupLacks:
         assert (i.tick_size, i.lot_size, i.min_size, i.min_notional, i.calendar) == (0.01, 1.0, 1.0, 5.0, "XNAS")
         assert data.calendar_of_rows() == "XNAS"
 
+    def test_an_expression_on_session_rows_reads_the_sessions(self) -> None:
+        # - the data holds 15 calendar days; a run works on XNAS's 11 sessions among them, and expr(data) shows each
+        # - session's value on its own day, as data.close does
+        S = exchanges.stocks("NASDAQ", calendar="XNAS", tick_size=0.01, lot_size=1, min_size=1, min_notional=5)
+        data = self.load(S)
+        got = S[["AAPL", "MSFT"]].close(data)
+        np.testing.assert_array_equal(got.to_numpy().T, data.close)
+        assert got["MSFT"].notna().sum() == 11 and got["MSFT"].isna().sum() == 4
+
     def test_from_a_set_with_no_sizes_they_raise(self) -> None:
         with pytest.raises(ValueError, match="no instrument in Qubx's lookup for .*tick_size="):
             self.load(exchanges.stocks("NASDAQ", calendar="XNAS"))
+
+    def cfd(self, U):
+        bars = pd.date_range("2024-03-01", periods=48, freq="30min", name="timestamp")
+        f = pd.DataFrame({"open": 2000.0, "high": 2001.0, "low": 1999.0, "close": 2000.0 + np.arange(48), "volume": 1.0}, index=bars)  # fmt: skip
+        storage = HandyStorage({"XAUUSD": f}, exchange="DUKASCOPY:CFD")
+        return load(universe=U["XAUUSD"], timeframe="30min", storage=storage, start="2024-03-01", stop="2024-03-02", folder=None)  # fmt: skip
+
+    def test_cfd_rows_take_the_sets_sizes(self) -> None:
+        data = self.cfd(exchanges.cfd("DUKASCOPY", tick_size=0.001, lot_size=0.01, min_size=0.01, min_notional=1))
+        np.testing.assert_array_equal(data.close[0], 2000.0 + np.arange(48))
+        i = data.instruments()[0]
+        assert (i.exchange, i.market_type.name, i.symbol) == ("DUKASCOPY", "CFD", "XAUUSD")
+        assert (i.tick_size, i.lot_size, i.min_size, i.min_notional) == (0.001, 0.01, 0.01, 1.0)
+
+    def test_cfd_rows_take_the_sets_calendar_as_stocks(self) -> None:
+        data = self.cfd(exchanges.cfd("DUKASCOPY", calendar="XNYS", tick_size=0.001, lot_size=0.01, min_size=0.01, min_notional=1))  # fmt: skip
+        assert data.instruments()[0].calendar == "XNYS" and data.calendar_of_rows() == "XNYS"
+
+    def test_an_expression_on_cfd_rows_reads_them(self) -> None:
+        U = exchanges.cfd("DUKASCOPY", tick_size=0.001, lot_size=0.01, min_size=0.01, min_notional=1)
+        data = self.cfd(U)
+        np.testing.assert_array_equal(U["XAUUSD"].close(data).to_numpy()[:, 0], data.close[0])
+
+    def test_cfd_rows_without_sizes_raise_naming_cfd(self) -> None:
+        with pytest.raises(ValueError, match=r"exchanges\.cfd\(exchange, calendar=, tick_size="):
+            self.cfd(exchanges.cfd("DUKASCOPY"))
+        with pytest.raises(ValueError, match="give all four sizes"):
+            exchanges.cfd("DUKASCOPY", tick_size=0.001)
 
 
 class FundamentalStorage:

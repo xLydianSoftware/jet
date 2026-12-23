@@ -237,7 +237,16 @@ data = load(universe=U, timeframe="1d", storage="yahoo", exchange="YAHOO", start
 3. `exchange=` with a universe on one exchange names the exchange the store keeps the bars under, when it differs
    ("YAHOO" for NASDAQ's rows): the rows keep the universe's exchange, reads and the cache use the store's.
 4. `market=` defaults to the universe's sets' market type ("STOCK" for `exchanges.stocks`), else "SWAP".
-5. Check: case 1's 101 Nasdaq-100 stocks read this way and through the case's own bars builder (DailyBars, the same
+5. CFDs the lookup lacks (Dukascopy's gold) the same way, as stocks (agreed: "as we did in stocks"):
+   `exchanges.cfd("DUKASCOPY", calendar=None, tick_size=0.001, lot_size=0.01, min_size=0.01, min_notional=1)["XAUUSD"]`;
+   the rows' market type is "CFD". Check: tests/test_loading.py `test_cfd_rows_take_the_sets_sizes`,
+   `test_cfd_rows_take_the_sets_calendar_as_stocks`, `test_cfd_rows_without_sizes_raise_naming_cfd`.
+6. `expr(data)` on such rows: the evaluation passes the data's market type to the set (a CFD set raised "the data
+   names market_type=None"), and on daily bars of a session calendar, where a run works on the sessions laid end to
+   end, each session's value goes back to its own day of the data, NaN (false) on the days between, as `data.close`;
+   `expr(data, at=...)` there raises, not built. Check: tests/test_loading.py `test_an_expression_on_cfd_rows_reads_them`,
+   `test_an_expression_on_session_rows_reads_the_sessions` (both failed before).
+7. Check: case 1's 101 Nasdaq-100 stocks read this way and through the case's own bars builder (DailyBars, the same
    sizes and calendar) on the same Yahoo bars give the same 2,610 fills and equity. Yahoo's bars read later differ from
    the case's saved ones by a constant ratio per symbol (dividends and splits adjusted since: 57 of 101 symbols, e.g.
    0.125 for an 8-for-1 split), so that read gives 1,306 trades, not 1,311. tests/test_loading.py

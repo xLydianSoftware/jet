@@ -83,7 +83,7 @@ runs.tearsheet()             # - Qubx's reports (Qubx[viz]): also .monthly_retur
 
 | Written | What it is |
 |---|---|
-| `exchanges.perps("BINANCE.UM", quoted="USDT")` | the exchange's perpetuals from Qubx's instrument lookup, delisted ones included; also `exchanges.stocks(...)` (with `calendar=`, `tick_size=`, `lot_size=`, `min_size=`, `min_notional=` for stocks the lookup lacks), `exchanges.cfd(...)` |
+| `exchanges.perps("BINANCE.UM", quoted="USDT")` | the exchange's perpetuals from Qubx's instrument lookup, delisted ones included; also `exchanges.stocks(...)` (with `calendar=`, `tick_size=`, `lot_size=`, `min_size=`, `min_notional=` for stocks the lookup lacks), `exchanges.cfd(...)` (with the same `calendar=` and sizes for CFDs the lookup lacks, e.g. Dukascopy's) |
 | `U["BTCUSDT"]`, `U[["BTCUSDT", "ETHUSDT"]]` | rows by name (unknown names skipped with one warning) |
 | `U[condition]` | the rows where a condition holds at each bar; a condition over Instrument fields alone is read once per row: `B[B.symbol == B.base + B.quote]` |
 | `U[dated]` | a frame of date and symbol, a series of lists by date, or a true / false frame of dates by symbols: each list holds from its date to the next |
@@ -339,11 +339,12 @@ data = load(universe=U, timeframe="1h", funding=True, storage="<bars and funding
 pip install jetx            # - then `import jet`; extras: jetx[viz] (Qubx's charts and tearsheets), jetx[iceberg]
 ```
 
-Jet runs on Qubx 5.11.0 (`qubx[connectors]>=5.11.0` from PyPI). Jet adds bars whole to Qubx's indicators, which give
+Jet runs on Qubx 5.11.2 (`qubx[connectors]>=5.11.2` from PyPI). Jet adds bars whole to Qubx's indicators, which give
 the same values on whole bars as on the updates that build them; 5.8.2 is the first release where swings and pivots do,
-5.11.0 the first with `pewma_robust`. From 5.8.0 on, a read from Qubx's iceberg lake fetches only the row groups and
+5.11.0 the first with `pewma_robust`, 5.11.2 the first whose Dukascopy store reads one side (`side="bid"`) for a list
+of symbols, as `load` asks for a CFD set's rows. From 5.8.0 on, a read from Qubx's iceberg lake fetches only the row groups and
 columns it needs, and bars of 2h to 12h are built from the lake's hourly bars. The repo's environment builds Qubx from
-its git tag `v5.11.0` (`[tool.uv.sources]` in `pyproject.toml`):
+its git tag `v5.11.2` (`[tool.uv.sources]` in `pyproject.toml`):
 
 ```bash
 uv sync
