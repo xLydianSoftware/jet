@@ -63,7 +63,7 @@ class LadderRules(structref.StructRefProxy):
         # - how far below the last price the first bid is placed (fraction), shape (bars, symbols), or (1, 1) for one
         # - number
         "first_below",
-        "add_levels",  # - price of each add relative to the first fill price (fraction, negative: below)
+        "add_levels",  # - price of each add relative to the first fill price (fraction, negative: below), (levels, bars or 1, symbols or 1)
         "add_sizes",  # - size of each add as a multiple of the first bid notional
         "take_by_adds",  # - take price as a multiple of the average entry, by number of adds filled (empty: none)
         # - take price at each decision, re-placed there, shape (bars, symbols) (empty: none, or take_by_adds)
@@ -105,6 +105,7 @@ class Ladders(structref.StructRefProxy):
         "first_price",  # - price of the first fill
         "unit",  # - first bid notional in cash, used to size the adds
         "entry_notional",  # - notional of the resting first bid in cash (NaN: none)
+        "entry_levels",  # - add levels read at the resting first bid's decision, shape (symbols, levels)
         "entry_made",  # - 1 if a first bid was made since the symbol joined
         "first_id",  # - order id of the first bid (-1: none)
         "take_id",  # - order id of the take (-1: none)
@@ -123,7 +124,7 @@ class Ladders(structref.StructRefProxy):
     def empty(cls, n: int, n_levels: int, n_time: int) -> "Ladders":
         ints = {f: np.zeros(n, dtype=np.int64) for f in ("on", "started", "adds_allowed", "entry_made", "entered")}
         values = ints | dict(
-            first_price=np.zeros(n), unit=np.zeros(n), entry_notional=np.full(n, np.nan),
+            first_price=np.zeros(n), unit=np.zeros(n), entry_notional=np.full(n, np.nan), entry_levels=np.full((n, n_levels), np.nan),
             first_id=np.full(n, -1, dtype=np.int64), take_id=np.full(n, -1, dtype=np.int64),
             blocked_until=np.full((n, 2), np.iinfo(np.int64).min), time_done=np.zeros((n, n_time), dtype=np.int64),
             due=np.full(n, np.iinfo(np.int64).max),
@@ -172,9 +173,10 @@ def start(lad, r, c, price, qty, t):
     lad.time_done[c, :] = 0
     lad.due[c] = time_due(r.time_after, r.time_part, lad.time_done, c, lad.started[c])
     for k in range(lad.level_qty.shape[1]):
-        lp = price * (1 + r.add_levels[k])
+        lp = price * (1 + lad.entry_levels[c, k])
         lad.level_price[c, k] = lp
-        lad.level_qty[c, k] = unit * r.add_sizes[k] / lp
+        # - a level that was NaN at the bid's decision places no add: nothing to buy there
+        lad.level_qty[c, k] = 0.0 if np.isnan(lp) else unit * r.add_sizes[k] / lp
         lad.level_filled[c, k] = 0.0
 
 
@@ -356,7 +358,7 @@ def run_ladder(ex, v, lad, r, c, k, t):
 
 
 @njit(cache=True)
-def first_bid(ex, v, lad, r, c, price, notional, t):
+def first_bid(ex, v, lad, r, c, k, price, notional, t):
     """
     Places a resting first bid, or moves the one resting in place (Qubx 5.2.1 update_order: a cancel and a new order).
 
@@ -367,6 +369,7 @@ def first_bid(ex, v, lad, r, c, price, notional, t):
         if adjust_size(ex, v, c, qty) < 0:
             return False
         cancel(ex, c, lad.first_id[c])
+        keep_levels(lad, r, k, c)
         oid = place(ex, v, c, OrderKind.LIMIT, qty, price, Tag.FIRST.value, 0, False, t)
         if oid < 0:
             return False
@@ -378,6 +381,7 @@ def first_bid(ex, v, lad, r, c, price, notional, t):
     lad.tag_filled[c, :] = 0.0
     lad.entry_notional[c] = notional
     lad.entry_made[c] = 1
+    keep_levels(lad, r, k, c)
     oid = place(ex, v, c, OrderKind.LIMIT, qty, price, Tag.FIRST.value, 0, False, t)
     if oid < 0:
         lad.entry_notional[c] = np.nan
@@ -421,7 +425,7 @@ def decide(ex, v, lad, r, k, t, enter):
             if opened >= r.max_positions or not may_enter(ex, lad, r, k, c, t):
                 continue
             entered[c] = 1
-            first_bid(ex, v, lad, r, c, bid_price(ex, r, k, c), r.notional[k, c] * scale, t)
+            first_bid(ex, v, lad, r, c, k, bid_price(ex, r, k, c), r.notional[k, c] * scale, t)
             # - a first bid filled when placed opens a ladder
             opened = open_ladders(ex, lad)
     for c in range(n):
@@ -432,6 +436,14 @@ def decide(ex, v, lad, r, k, t, enter):
             lad.entry_notional[c] = np.nan
         # - an id no longer live reads as none from here on
         first_id[c] = -1
+
+
+@njit(cache=True)
+def keep_levels(lad, r, k, c):
+    # - the adds' levels at decision k, kept with the first bid placed then: the ladder its fill starts reads them
+    lv = r.add_levels
+    for j in range(lv.shape[0]):
+        lad.entry_levels[c, j] = lv[j, k if lv.shape[1] > 1 else 0, c if lv.shape[2] > 1 else 0]
 
 
 @njit(cache=True)
@@ -469,7 +481,7 @@ def ranked_bids(ex, v, lad, r, k, t, opened, scale):
     for j in range(min(m, max(r.max_positions - opened, 0))):
         c = can[order[j]]
         lad.entered[c] = 1
-        first_bid(ex, v, lad, r, c, bid_price(ex, r, k, c), r.notional[k, c] * scale, t)
+        first_bid(ex, v, lad, r, c, k, bid_price(ex, r, k, c), r.notional[k, c] * scale, t)
 
 
 @njit(cache=True)

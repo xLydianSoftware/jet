@@ -35,6 +35,18 @@ class TestFills:
         assert first["fee"] == 1.01 * 99.0 * self.MAKER
         assert len(fills) == 1
 
+    def test_a_nan_level_places_no_add(self) -> None:
+        # - the bid at 99 fills on the second bar; the third falls to 90, under an add at 97.02 (level -0.02)
+        bars = [(100, 100, 100, 100), (100, 100, 98.9, 99.5), (99.5, 99.5, 90.0, 95.0), (95, 95, 95, 95)]
+        o, h, lo, c = (np.array([[b[i] for b in bars]]) for i in range(4))
+        one = np.ones(1)
+        data = MarketData(0, "1m", ["A"], o, h, lo, c, 0.01 * one, 0.001 * one, 0.001 * one, 1.0 * one)  # fmt: skip
+        entry = Array(np.array([True, False, False, False]))
+        for level, adds in ((-0.02, 1), (Array(np.full(4, np.nan)), 0)):
+            strategy = entry_by(ladder(entry, size=0.01, first_below=0.01, adds=[(level, 1.0)]))
+            fills = Simulator(data, SimulationSettings(capital=10_000.0)).run(strategy).fills
+            assert (fills["tag"] == "add").sum() == adds
+
     def test_add_crossing_when_placed_fills_at_the_quote_as_taker(self) -> None:
         # - the bid at 99 fills on the low update at 96.0: the add at 99 x 0.98 = 97.02 is placed above the quote
         fills = self.run([(100, 100, 100, 100), (100, 100, 96.0, 99.5), (99.5, 99.5, 99.5, 99.5)])

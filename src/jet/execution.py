@@ -70,7 +70,9 @@ class Ladder(Tactic):
          decision with `compound`) rests `first_below` under the close. It is moved to the new price at each decision
          where `entry` holds, and cancelled at the first decision where it does not: it rests one bar at a time.
       2. Once the first bid fills, adds rest at each level of `adds` from the first fill's price, each sized its
-         multiple of the first buy.
+         multiple of the first buy. A level may be an expression, e.g. `(-0.0225 * mult, 0.98)`: a ladder takes its
+         levels from the decision that placed the first bid which filled, and keeps them while it is open. A level
+         that is NaN then places no add on that ladder.
       3. A bid is placed only on a symbol with no position, while fewer than the position limit are open. Bids that
          could fill on the same bar fill in the symbols' order until the limit is reached. The rest are dropped. With
          entry_by's `rank_by`, bids are placed only for the free places, highest rank first.
@@ -91,8 +93,8 @@ class Ladder(Tactic):
         Any  # - distance of the first bid below the close, as a fraction of the close: a number or an expression
     )
     # - the adds as (level, size) pairs: the add's price as a fraction from the first fill's price (e.g. -0.0225 for
-    # - 2.25 % under it), and its size as a multiple of the first buy's notional
-    adds: tuple[tuple[float, float], ...] = ()
+    # - 2.25 % under it; a number or an expression), and its size as a multiple of the first buy's notional
+    adds: tuple[tuple[Any, float], ...] = ()
     compound: bool = False  # - True: `size` is a fraction of the equity at the decision, not of the starting capital
     raise_to_min: bool = False  # - True: a buy under the venue's minimum is sent at the minimum instead of refused
 
@@ -106,10 +108,13 @@ class Ladder(Tactic):
         PositionValue.refuse(self.entry, "ladder's entry")
         PositionValue.refuse(self.size, "ladder(size=...)")
         PositionValue.refuse(self.first_below, "ladder(first_below=...)")
-        self.adds = tuple((float(level), float(size)) for level, size in self.adds)
+        self.adds = tuple((level if isinstance(level, Expr) else float(level), float(size)) for level, size in self.adds)  # fmt: skip
+        for level in self.add_levels:
+            if isinstance(level, Expr):
+                PositionValue.refuse(level, "ladder(adds=...)")
 
     @property
-    def add_levels(self) -> tuple[float, ...]:
+    def add_levels(self) -> tuple[Any, ...]:
         return tuple(level for level, _ in self.adds)
 
     @property
@@ -117,7 +122,7 @@ class Ladder(Tactic):
         return tuple(size for _, size in self.adds)
 
     def expressions(self) -> list[Expr]:
-        return [self.entry, self.size, self.first_below]
+        return [self.entry, self.size, self.first_below, *(lv for lv in self.add_levels if isinstance(lv, Expr))]
 
     def rules(self, sim: "Simulator", strategy: "Slots") -> LadderRules:
         data, capital = sim.data, sim.settings.total_capital
@@ -135,7 +140,7 @@ class Ladder(Tactic):
         rank = strategy.rank_by
         return LadderRules(
             first_below=self.per_bar(sim, "first_below", self.first_below),
-            add_levels=np.array(self.add_levels, dtype=np.float64),
+            add_levels=self.level_table(sim),
             add_sizes=np.array(self.add_sizes, dtype=np.float64),
             **self.take_rules(sim, takes[0] if takes else None),
             **sim.exit_arrays(strategy.risk.sides()),
@@ -155,6 +160,17 @@ class Ladder(Tactic):
 
     def state(self, rules: LadderRules, n: int) -> Ladders:
         return Ladders.empty(n, len(rules.add_levels), len(rules.time_after))
+
+    def level_table(self, sim: "Simulator") -> np.ndarray:
+        """
+        The adds' levels as the engine reads them at decision k and symbol c: (levels, bars, symbols), or (levels, 1, 1)
+        when every level is a number.
+        """
+        levels = self.add_levels
+        if not any(isinstance(lv, Expr) for lv in levels):
+            return np.array(levels, dtype=np.float64).reshape(len(levels), 1, 1)
+        shape = (sim.data.bars, sim.data.n_symbols)
+        return np.stack([sim.cached("add_level", (lv,), lambda lv=lv: sim.full(lv, np.float64).T.copy()) if isinstance(lv, Expr) else np.full(shape, lv) for lv in levels])  # fmt: skip
 
     @staticmethod
     def times_capital(size: Expr, capital: float) -> Expr:

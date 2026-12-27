@@ -48,6 +48,7 @@ class SymbolLadder:
     level_order: list[Order | None] = field(default_factory=list)  # - resting order of each add (None if none)
     add_filled: list[float] = field(default_factory=list)  # - quantity filled by each add's orders since the first bid
     first: Order | None = None  # - resting first bid (None if none)
+    levels: list[float] | None = None  # - add levels of the resting first bid, read at its decision (None: the plan's)
     take: Order | None = None  # - resting take (None if none)
     half_done: bool = False  # - True once half the position has been sold
 
@@ -72,6 +73,8 @@ class PlannedLadder(IStrategy):
     max_positions: int = 1  # - maximum number of ladders open at once
     # - True: a buy under the venue's minimum, at its own price and at the mid, is sent at it, rounded up to the lot
     raise_to_min: bool = False
+    # - multiplier of every add level at a decision time (ns) and symbol where a first bid is placed (missing: 1)
+    scales: dict = {}
     _symbols: dict  # - ladder state per instrument
     _tags: dict[str, tuple[str, int]]  # - kind (first, add, take, sell) and add level of each order, by client order id
     _placing: tuple[str, int] | None  # - kind and add level of the order being sent (None otherwise)
@@ -108,6 +111,8 @@ class PlannedLadder(IStrategy):
             if any(self._tags.get(o.client_order_id, ("", 0))[0] != "first" for o in ctx.get_orders(i).values()):
                 continue
             entered.add(i)
+            # - the levels of the bid placed now, kept for the ladder its fill starts
+            x.levels = [lv * self.scales.get((now, i.symbol), 1.0) for lv in self.levels]
             self._first_bid(ctx, i, x, ctx.ohlc(i, "1Min")[0].close * (1 - self.first_below), self.capital * self.size)
             opened = self._opened()
         for i, x in self._symbols.items():
@@ -152,7 +157,7 @@ class PlannedLadder(IStrategy):
         t = deal.time.astype("datetime64[ns]").astype(np.int64).item()
         x.on, x.started, x.half_done = True, t - t % 60_000_000_000, False
         x.unit = deal.amount * deal.price if np.isnan(x.notional) else x.notional
-        for k, (lv, size) in enumerate(zip(self.levels, self.sizes)):
+        for k, (lv, size) in enumerate(zip(self.levels if x.levels is None else x.levels, self.sizes)):
             x.level_price[k] = deal.price * (1 + lv)
             x.level_qty[k] = x.unit * size / x.level_price[k]
             x.level_filled[k] = 0.0
@@ -305,3 +310,40 @@ class TestLadderRaisedToMinimum(TestLadder):
     def test_without_it_a_buy_under_the_minimum_is_not_placed(self) -> None:
         # - every first bid is refused, as Qubx refuses it (adjust_size), so no ladder starts
         assert len(self.panel.jet(self.jet_strategy())) == 0
+
+
+class TestLadderLevelsPerLadder(TestLadder):
+    """
+    Add levels as expressions: each ladder takes them from the decision that placed the first bid which filled, and
+    keeps them while it is open, whatever the levels' later values.
+    """
+
+    def scales(self) -> dict:
+        rng = np.random.default_rng(11)
+        return {key: float(rng.choice([1.0, 1.5, 2.5])) for key in sorted(self.decisions())}
+
+    def jet_levels(self, scales: dict) -> Chain:
+        p = self.panel
+        grid = p.grid.values.astype(np.int64)
+        # - off the decisions the multiplier is 3, a value no ladder may read
+        mult = np.full((len(p.symbols), len(grid)), 3.0)
+        for (t, s), m in scales.items():
+            mult[p.symbols.index(s), np.searchsorted(grid, t) - 1] = m
+        m = Array(mult, "mult")
+        return self.jet_strategy().replace(adds=[(-0.004 * m, 1.0), (-0.008 * m, 2.0)])
+
+    def test_levels_per_ladder_equal_to_qubx(self) -> None:
+        scales = self.scales()
+        qubx = self.panel.qubx(PlannedLadder(plan=self.decisions(), capital=self.panel.capital, scales=scales))
+        jet = self.panel.jet(self.jet_levels(scales))
+        assert len(qubx) > 20
+        pd.testing.assert_frame_equal(jet, qubx, check_exact=True)
+        # - the scaled levels move the adds: the run differs from the one with fixed levels
+        assert not jet.equals(self.panel.jet(self.jet_strategy()))
+
+    def test_constant_levels_as_expressions_equal_numbers(self) -> None:
+        p = self.panel
+        one = Array(np.ones((len(p.symbols), len(p.grid))), "one")
+        numbers = self.panel.jet(self.jet_strategy())
+        expressions = self.panel.jet(self.jet_strategy().replace(adds=[(-0.004 * one, 1.0), (-0.008 * one, 2.0)]))
+        pd.testing.assert_frame_equal(expressions, numbers, check_exact=True)

@@ -373,6 +373,19 @@ U >> entry_by(limit(held, price="close")) >> costs(U.fees(maker=0.0002, taker=0.
    decisions that have one, and the run gives the same 18,194 fills.
 
 
+## Ladder add levels per ladder
+
+Agreed (Dmitry chose A, a level that may be an expression, over one argument multiplying every level): a level in
+`ladder(adds=[(level, size), ...])` may be an expression, as `size` and `first_below` may; the sizes stay numbers.
+
+1. A ladder's levels are read at the decision that placed the first bid which filled (the bid moves at each decision
+   while the entry holds, as its size does) and kept while the ladder is open: their later values move no add
+   (engine/ladder.py `keep_levels`, `Ladders.entry_levels`). A level NaN then places no add on that ladder.
+2. Numbers are read through the same arithmetic as before: parity unchanged.
+3. Check: tests/test_ladder.py `TestLadderLevelsPerLadder`: levels scaled 1 / 1.5 / 2.5 per decision (3 elsewhere)
+   give the fills of a Qubx strategy keeping each ladder's levels from its bid, and fills that differ from fixed
+   levels; constant expressions give the fills of the numbers. tests/test_engine.py `test_a_nan_level_places_no_add`.
+
 ## Resting orders
 
 ```python
