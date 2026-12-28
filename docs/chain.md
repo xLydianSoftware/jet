@@ -71,6 +71,12 @@ universe >> entry_by(...)                              # - a universe starts a c
    value, as quantkit's pickers take coins largest first and keep a row at the first coin listing it. PAXGUSDT is
    PAXG, not its underlying XAU (tests/test_fields.py). `open_interest` raises when evaluated: not read yet. The reference cap-ranked universe keeps `top(...)` (its filters are open).
 
+
+A set's `time` is a field of that set, as `age`, its columns and its Instrument's fields: `S.time - S.listed_at` with
+S held from another set's ranks (`(U.quote_volume.mean("3d").rank(...) <= 40).at(...)`) is read off S alone, so it
+ranks across S (it raised "reads fields off 2 sets" before: Expr.rows_of counted Column, Ohlc, Age and InstrumentField,
+not Time, and walked into S). Check: tests/test_methods.py
+`test_time_of_a_set_built_from_another_sets_fields_ranks_across_it`.
 ## Expression methods
 
 ```python

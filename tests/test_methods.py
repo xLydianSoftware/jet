@@ -79,6 +79,13 @@ class TestAcrossSymbols:
         want = getattr(pd.DataFrame(v.T).rolling(window, min_periods=least), how)().to_numpy().T
         np.testing.assert_array_equal(got, want)
 
+    def test_time_of_a_set_built_from_another_sets_fields_ranks_across_it(self):
+        # - S is held from U's ranks: S.time is a field of S, as S.listed_at, not a value read off U as well
+        ev = evaluated(walk(4, 60))
+        S = (U.close.rank(across="symbols", desc=True) <= 2).at("@00:00:01")
+        got = ev.value((S.time - S.listed_at).rank(across="symbols"))
+        np.testing.assert_array_equal(got, ev.value((-S.listed_at).rank(across="symbols")))
+
     def test_quantile_across_and_along(self):
         closes = walk(4, 50)
         ev = evaluated(closes)

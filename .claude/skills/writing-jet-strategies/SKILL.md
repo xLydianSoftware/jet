@@ -169,6 +169,5 @@ print(run); w(data)          # - check a value: bars x symbols, NaN outside the 
 | `expr(data)` | call the expression: `w(data)`; `w(data, at="@00:00:01")` as a decision at that time reads it |
 | A variant of a chain (another size, another top) | `variant = baseline.replace(size=0.005)`: a step's or the tactic's name replaces it (`replace(top=top(...))`), any other name is an argument of the one step or tactic that has it; the steps not changed are shared |
 | `simulate(..., stop=...)` | ends the decisions only: positions open then stay open (marked at each close) and the run's report goes on to the data's end. For a period ending there, load data ending there (`load(..., stop=...)`; its stop is exclusive) |
-| `... reads fields off 2 sets ... across which?` on `S.time` | `S.time` with S built from another set's fields (`(U.quote_volume...rank(...) <= 40).at(...)`) counts that set too. The time is the same for every row at a bar: rank `-S.listed_at` for the time since listing |
 | A model trained on every hour, decided once a day | the label only on the bars the decisions read: `label.between_time("23:00", "23:00")` for `at("@00:00:01")` on 1h bars (24 times fewer rows; `fit` in `expressions.md`) |
 | A spelling not in the README | ask before inventing one; jet's names are agreed with its owner |

@@ -623,7 +623,7 @@ class Expr:
         def walk(node: Expr) -> None:
             if isinstance(node, Instruments):
                 return
-            if isinstance(node, (Column, Ohlc, Age, InstrumentField)):
+            if isinstance(node, (Column, Ohlc, Age, Time, InstrumentField)):
                 if node.rows is not None and not any(node.rows is r for r in found):
                     found.append(node.rows)
                 return
