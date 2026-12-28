@@ -414,3 +414,12 @@ class TestLadderTakeByAge(TestLadder):
         pd.testing.assert_frame_equal(jet, qubx, check_exact=True)
         # - the re-priced take moves the exits: the run differs from the one with takes fixed by number of adds
         assert not jet.equals(self.panel.jet(self.jet_strategy()))
+
+    def test_a_chain_sharing_the_ladder_with_another_take_runs_as_alone(self) -> None:
+        # - replace(exit_by=...) keeps the ladder object: each run reads its own take, in either order
+        fixed = self.jet_repriced().replace(exit_by=exit_by(take([position.avg_price * x for x in (1.006, 1.008, 1.010)]) | after("40min", part=0.5) | after("90min")))  # fmt: skip
+        moving = fixed.replace(exit_by=self.jet_repriced().steps[-2])
+        alone_fixed, alone_moving = self.panel.jet(fixed), self.panel.jet(self.jet_repriced())
+        for _ in range(2):
+            pd.testing.assert_frame_equal(self.panel.jet(moving), alone_moving, check_exact=True)
+            pd.testing.assert_frame_equal(self.panel.jet(fixed), alone_fixed, check_exact=True)
