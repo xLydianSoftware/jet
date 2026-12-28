@@ -21,7 +21,7 @@ from jet.engine.stops import StopsRules, StopsState
 from jet.engine.target import TargetRules, TargetState
 from jet.expressions import Binary, Const, Expr, PositionValue
 from jet.risk import Exit, Stop, Take, TimeExit
-from jet.runvalues import TargetCode
+from jet.runvalues import TakeCode, TargetCode
 from jet.lengths import Length
 from jet.targets import FixedLeverage, FixedRisk, InverseVolatility, SizedTarget, Stagger
 
@@ -83,8 +83,9 @@ class Ladder(Tactic):
          bid's own price, which the venue checks) is sent at that minimum, rounded up to the lot, instead of being
          refused. The adds keep their sizes from the first bid's notional, not from the raised bid.
 
-    Risk: one take, after (with part=) and when. The take's price is over position.avg_price (by number of adds), or
-    a price of the market data, re-placed at each decision (e.g. take(close + 0.5 * atr)).
+    Risk: one take, after (with part=) and when. The take's price is over position.avg_price (by number of adds), times
+    numbers or times multiples that vary by bar and symbol or read position.age (re-placed at each decision), or a
+    price of the market data, re-placed at each decision (e.g. take(close + 0.5 * atr)).
     """
 
     entry: Any  # - condition for opening a position, e.g. dip & (age >= "24h")
@@ -100,6 +101,8 @@ class Ladder(Tactic):
 
     module = ladder
     called = "ladder"
+    # - (take block, its TakeCode, the module with its generated decide), set when a take's multiples vary
+    take_code: Any = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         self.entry = Expr.wrap(self.entry)
@@ -197,17 +200,29 @@ class Ladder(Tactic):
             case _:
                 return sim.cached(kind, (value,), lambda: sim.full(value, np.float64).T.copy())
 
-    def take_rules(self, sim: "Simulator", block: Take | None) -> dict[str, np.ndarray]:
+    def take_rules(self, sim: "Simulator", block: Take | None) -> dict[str, Any]:
         """
-        The take's fields of LadderRules: `take_by_adds` for prices over position.avg_price, or `take_price` for a price
-        of the market data, re-placed at each decision.
+        The take's fields of LadderRules: `take_by_adds` for prices over position.avg_price times numbers, `take_run`
+        and `take_inputs` for multiples that vary by bar and symbol or read position.age (jet.runvalues.TakeCode, whose
+        decide becomes the tactic's module), or `take_price` for a price of the market data, re-placed at each decision.
         """
-        none = dict(take_by_adds=np.zeros(0), take_price=np.zeros((0, 0)))
+        none = dict(take_by_adds=np.zeros(0), take_price=np.zeros((0, 0)), take_run=0, take_inputs=np.zeros((0, 0, 0)))
+        self.module = ladder
         if block is None:
             return none
         prices = block.prices()
         if any(isinstance(n, PositionValue) for p in prices for n in p.nodes()):
-            return none | dict(take_by_adds=self.take_by_adds(sim, block))
+            if len(prices) > len(self.add_levels) + 1:
+                raise ValueError(f"take has {len(prices)} prices, but a ladder with {len(self.add_levels)} adds reads at most {len(self.add_levels) + 1}")  # fmt: skip
+            factors = [self.avg_price_times(p) for p in prices]
+            if all(self.is_number(sim, f) for f in factors):
+                return none | dict(take_by_adds=self.take_by_adds(sim, block))
+            # - the generated code, once per take: numba compiles it at the first run
+            if self.take_code is None or self.take_code[0] is not block:
+                code = TakeCode(factors, len(self.add_levels))
+                self.take_code = (block, code, code.module())
+            _, code, self.module = self.take_code
+            return none | dict(take_run=1, take_inputs=code.arrays(sim))
         if len(prices) > 1:
             raise NotImplementedError("take([...]) by number of adds is read over position.avg_price so far")
         price = prices[0]
@@ -230,6 +245,28 @@ class Ladder(Tactic):
                 raise NotImplementedError(f"take(position.{value.name} ...): position.avg_price is built so far")
             table[k] = factor
         return table
+
+    @staticmethod
+    def avg_price_times(price: Expr) -> Expr:
+        """
+        The multiple of a take price written as position.avg_price, or position.avg_price times an expression.
+        """
+        if isinstance(price, PositionValue) and price.name == "avg_price":
+            return Const(1.0)
+        if isinstance(price, Binary) and price.op == "*":
+            for value, factor in ((price.left, price.right), (price.right, price.left)):
+                if isinstance(value, PositionValue) and value.name == "avg_price":
+                    if any(isinstance(n, PositionValue) and n.name != "age" for n in factor.nodes()):
+                        raise NotImplementedError(f"take({price!r}): a multiple of position.avg_price reads position.age only so far")  # fmt: skip
+                    return factor
+        raise NotImplementedError(f"take({price!r}): position.avg_price, or it times a multiple, is built so far")
+
+    @staticmethod
+    def is_number(sim: "Simulator", factor: Expr) -> bool:
+        # - a multiple without position values that evaluates to one number
+        if any(isinstance(n, PositionValue) for n in factor.nodes()):
+            return False
+        return np.ndim(factor.evaluate(sim.data)) == 0
 
     @staticmethod
     def position_times(sim: "Simulator", price: Expr) -> tuple[PositionValue, float]:

@@ -392,6 +392,32 @@ Agreed (Dmitry chose A, a level that may be an expression, over one argument mul
    give the fills of a Qubx strategy keeping each ladder's levels from its bid, and fills that differ from fixed
    levels; constant expressions give the fills of the numbers. tests/test_engine.py `test_a_nan_level_places_no_add`.
 
+## Ladder take re-priced from the bar, the symbol and the position's age
+
+Agreed (Dmitry chose A on 2026-12-28, building it in jet with a Qubx check, over a copy of the engine in a study): a
+ladder's `take([position.avg_price * x, ...])`, one multiple per number of adds filled, takes multiples that vary by
+bar and symbol and may read `position.age`, e.g. a take that falls the longer a ladder is held:
+
+```python
+margins = [m - g * d * sigma**2 * S * (position.age / "1d") for m, d in zip(takes, depth)]
+take([position.avg_price * (1 + iff(x > 0, x, 0)) for x in margins])
+```
+
+1. `position.age` is the ladder's age at the decision in ns, the decision's time less the open of the first fill's
+   bar, as its TimeExit blocks read it; `position.age / "1d"` is in days. Other position values in a multiple raise.
+2. The parts of a multiple without a position value are evaluated on the data (LadderRules.take_inputs); the rest is
+   generated as numba code (jet.runvalues.TakeCode), whose decide sets each open ladder's multiples
+   (Ladders.take_factor) before the ladder's own decide.
+3. Such a take is cancelled and placed again at each decision, at the average entry times the multiple for the adds
+   filled then (engine/ladder.py `place_take`), as a take at a market-data price is; a multiple that is NaN places no
+   take. A buy cancels it until the next decision, as before. Multiples that are numbers keep the take resting until
+   filled: parity unchanged.
+4. Check: tests/test_ladder.py `TestLadderTakeByAge`: a take falling with the adds filled, the close over a number per
+   symbol and the hours held, floored at the average entry, gives the fills of a Qubx strategy that cancels and
+   places its take the same way at each decision (`RepricedTake`; 4 of its 12 takes fill at the average entry), and
+   fills that differ from the fixed takes. Without the change jet raises "only a position value times a number is
+   built yet".
+
 ## Resting orders
 
 ```python
@@ -755,8 +781,10 @@ The tactics, inside `entry_by(...)`:
 The exits, joined with `|` inside `exit_by(...)`:
 
 - `take(price)`, or `take([price, ...])` by number of adds for a ladder: a resting order filled as maker. A ladder's
-  take over `position.avg_price` rests until filled. A take at a price of the market data (e.g. `close + 0.5 * atr`)
-  is placed again at each decision, at that decision's price.
+  take over `position.avg_price` times numbers rests until filled; times multiples that vary by bar and symbol or read
+  `position.age` it is placed again at each decision ("Ladder take re-priced from the bar, the symbol and the
+  position's age"). A take at a price of the market data (e.g. `close + 0.5 * atr`) is placed again at each decision,
+  at that decision's price.
 - `stop(price)`: a stop order, filled at its price.
 - `after("5d", part=1.0)`: sells at the close once the position is that old. With market, an entry of the symbol at
   that decision replaces the close (one order to its target) and the position's age restarts at it

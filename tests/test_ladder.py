@@ -21,7 +21,7 @@ from panel import Panel
 from qubx.core.basics import DataType, Deal, Instrument, Order
 from qubx.core.interfaces import IStrategy, IStrategyContext, IStrategyInitializer
 
-from jet import Array, Chain, after, costs, entry_by, exit_by, ladder, position, take, exchanges
+from jet import Array, Chain, after, costs, entry_by, exit_by, iff, ladder, position, take, exchanges
 from jet.lengths import Length
 
 U = exchanges.perps("BINANCE.UM")  # - the rows the tests read: Binance USD-M perpetuals
@@ -253,6 +253,35 @@ class PlannedLadder(IStrategy):
             ctx.cancel_order(client_order_id=order.client_order_id)
 
 
+class RepricedTake(PlannedLadder):
+    """
+    The ladder with its take cancelled and placed again at each decision, at the average entry times
+    1 + max(0, margins[n] - coef x d x close / scale x hours held): n the adds filled, d the share of the whole ladder
+    (first bid and every add) bought by then, `scale` a number per symbol.
+    """
+
+    margins: tuple = (0.006, 0.008, 0.010)  # - take over the average entry by number of adds filled, before the age term
+    # - how fast the take falls per hour held, for a whole ladder at close = scale: on TestLadder's panel 4 of the 12
+    # - takes fill at the average entry, where the take stops falling
+    coef: float = 0.1
+    scale: dict = {}  # - number each symbol's close is divided by
+
+    def _place_take(self, ctx: IStrategyContext, i: Instrument, x: SymbolLadder) -> None:
+        self._cancel(ctx, i, x.take)
+        p = ctx.get_position(i)
+        if p.quantity < i.min_size:
+            return
+        n = 0
+        while n < len(self.levels) and self._done(i, x, n):
+            n += 1
+        bought = np.cumsum([1.0, *self.sizes])
+        d = float(bought[n] / bought[-1])
+        now = ctx.time().astype("datetime64[ns]").astype(np.int64).item()
+        close = ctx.ohlc(i, "1Min")[0].close
+        m = self.margins[n] - (self.coef * d) * (close / self.scale[i.symbol]) * ((now - x.started) / 3_600_000_000_000)
+        x.take = self._send(ctx, i, -p.quantity, p.position_avg_price * (1.0 + (m if m > 0 else 0.0)), ("take", 0))
+
+
 class TestLadder:
     panel = Panel(seed=5)  # - bars shared by the Jet and Qubx runs
     # - (symbol, first decision, last decision) of each stretch the entry holds, as "hours:minutes" into the panel
@@ -347,3 +376,41 @@ class TestLadderLevelsPerLadder(TestLadder):
         numbers = self.panel.jet(self.jet_strategy())
         expressions = self.panel.jet(self.jet_strategy().replace(adds=[(-0.004 * one, 1.0), (-0.008 * one, 2.0)]))
         pd.testing.assert_frame_equal(expressions, numbers, check_exact=True)
+
+
+class TestLadderTakeByAge(TestLadder):
+    """
+    A take whose multiple of position.avg_price varies by bar and symbol and reads position.age: placed again at each
+    decision, against a Qubx strategy that re-prices its take the same way (RepricedTake).
+    """
+
+    scale = {"BTCUSDT": 30_000.0, "ETHUSDT": 2_000.0}
+
+    def jet_repriced(self) -> Chain:
+        p, q = self.panel, RepricedTake
+        scale = Array(np.array([[self.scale[s]] for s in p.symbols]) * np.ones((1, len(p.grid))), "scale")
+        var = U.close / scale
+        hours = position.age / "1h"
+        bought = np.cumsum([1.0, *q.sizes])
+        margins = [m - (q.coef * float(b / bought[-1])) * var * hours for m, b in zip(q.margins, bought)]
+        return (
+            entry_by(ladder(Array(self.entries_array(), "entry"), size=0.1, first_below=0.002, adds=[(-0.004, 1.0), (-0.008, 2.0)]), max_entries=1)
+            >> exit_by(take([position.avg_price * (1 + iff(m > 0, m, 0)) for m in margins]) | after("40min", part=0.5) | after("90min"))
+            >> costs(U.fees(maker=p.maker, taker=p.taker))
+        )  # fmt: skip
+
+    def entries_array(self) -> np.ndarray:
+        p = self.panel
+        grid = p.grid.values.astype(np.int64)
+        entry = np.zeros((len(p.symbols), len(grid)), dtype=bool)
+        for t, s in self.decisions():
+            entry[p.symbols.index(s), np.searchsorted(grid, t) - 1] = True
+        return entry
+
+    def test_fills_equal_to_qubx(self) -> None:
+        qubx = self.panel.qubx(RepricedTake(plan=self.decisions(), capital=self.panel.capital, scale=self.scale))
+        jet = self.panel.jet(self.jet_repriced())
+        assert len(qubx) > 20
+        pd.testing.assert_frame_equal(jet, qubx, check_exact=True)
+        # - the re-priced take moves the exits: the run differs from the one with takes fixed by number of adds
+        assert not jet.equals(self.panel.jet(self.jet_strategy()))

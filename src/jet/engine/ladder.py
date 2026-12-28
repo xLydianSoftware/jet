@@ -68,6 +68,10 @@ class LadderRules(structref.StructRefProxy):
         "take_by_adds",  # - take price as a multiple of the average entry, by number of adds filled (empty: none)
         # - take price at each decision, re-placed there, shape (bars, symbols) (empty: none, or take_by_adds)
         "take_price",
+        # - 1: the take is position.avg_price times Ladders.take_factor, which the strategy's generated decide sets for
+        # - each open ladder at each decision (jet.runvalues.TakeCode); re-placed there
+        "take_run",
+        "take_inputs",  # - the market values that generated code reads, shape (inputs, bars, symbols) (empty: none)
         "time_after",  # - position age (ns) at which each TimeExit acts, partial exits listed first
         "time_part",  # - fraction of the position each TimeExit sells
         "time_side",  # - 1 where a TimeExit applies to the side (long, short), shape (blocks, 2)
@@ -85,9 +89,9 @@ class LadderRules(structref.StructRefProxy):
         "bar_ns",  # - bar length (ns)
     )
 
-    def __new__(cls, first_below, add_levels, add_sizes, take_by_adds, take_price, time_after, time_part, time_side, exit_when, exit_block, exit_side, max_positions, entry, notional, compound, raise_to_min, rank, universe, bar_ns):  # fmt: skip
+    def __new__(cls, first_below, add_levels, add_sizes, take_by_adds, take_price, take_run, take_inputs, time_after, time_part, time_side, exit_when, exit_block, exit_side, max_positions, entry, notional, compound, raise_to_min, rank, universe, bar_ns):  # fmt: skip
         return structref.StructRefProxy.__new__(
-            cls, first_below, add_levels, add_sizes, take_by_adds, take_price, time_after, time_part, time_side,
+            cls, first_below, add_levels, add_sizes, take_by_adds, take_price, int(take_run), take_inputs, time_after, time_part, time_side,
             exit_when, exit_block, exit_side, int(max_positions), entry, notional, int(compound), int(raise_to_min),
             rank, universe, int(bar_ns),
         )  # fmt: skip
@@ -118,6 +122,9 @@ class Ladders(structref.StructRefProxy):
         "level_filled",  # - filled size of each add, shape (symbols, levels)
         "level_id",  # - order id of each resting add (-1: none), shape (symbols, levels)
         "tag_filled",  # - size filled under each add's orders since the last first bid, shape (symbols, levels)
+        # - with take_run: the take as a multiple of the average entry by number of adds filled, set at the decision,
+        # - shape (symbols, levels + 1)
+        "take_factor",
     )
 
     @classmethod
@@ -130,6 +137,7 @@ class Ladders(structref.StructRefProxy):
             due=np.full(n, np.iinfo(np.int64).max),
             level_price=np.zeros((n, n_levels)), level_qty=np.zeros((n, n_levels)), level_filled=np.zeros((n, n_levels)),
             level_id=np.full((n, n_levels), -1, dtype=np.int64), tag_filled=np.zeros((n, n_levels)),
+            take_factor=np.full((n, n_levels + 1), np.nan),
         )  # fmt: skip
         return structref.StructRefProxy.__new__(cls, *(values[f] for f in cls.FIELDS))
 
@@ -262,15 +270,21 @@ def place_take(ex, v, lad, r, c, k, t):
 
       1. With a take price per decision (`take_price`), the resting take is cancelled and placed again at the price of
          decision k.
-      2. Else, when none rests, at the average entry times the multiple for the adds filled (`take_by_adds`).
+      2. With `take_run`, the same, at the average entry times the multiple for the adds filled that the decision set
+         (Ladders.take_factor).
+      3. Else, when none rests, at the average entry times the multiple for the adds filled (`take_by_adds`).
     """
     q = ex.qty[c]
-    moving = r.take_price.shape[0] > 0
+    moving = r.take_price.shape[0] > 0 or r.take_run == 1
     if moving:
         cancel(ex, c, lad.take_id[c])
     if (len(r.take_by_adds) == 0 and not moving) or is_live(ex, c, lad.take_id[c]) or q < v.min_size[c]:
         return
-    if moving:
+    if r.take_run == 1:
+        price = ex.avg_price[c] * lad.take_factor[c, min(adds_filled(lad, v, c), lad.take_factor.shape[1] - 1)]
+        if not np.isfinite(price):
+            return
+    elif moving:
         price = r.take_price[k, c]
         if not np.isfinite(price):
             return
@@ -405,7 +419,7 @@ def decide(ex, v, lad, r, k, t, enter):
         # - the Exit blocks (jet.engine.risk) on every symbol of the universe, an open ladder held long
         if exit_hit(exit_when, r.exit_block, r.exit_side, blocked, k, c, t, 0 if on[c] == 1 else -1):
             close_all(ex, v, lad, r, c, t)
-    moving = r.take_price.shape[0] > 0
+    moving = r.take_price.shape[0] > 0 or r.take_run == 1
     for c in range(n):
         # - a ladder whose orders have not changed since it was last run, with no TimeExit due and no take to move, has
         # - nothing to place

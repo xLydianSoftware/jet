@@ -268,7 +268,8 @@ As a Qubx strategy reads them at its decisions, periods in bars as Qubx takes th
 
 `take`, `stop`, `after`, `when`, inside `by_side(long=..., short=...)` or outside it (both sides).
 
-- `ladder`: `take` (a price per number of adds over `position.avg_price`, or a price of the market data placed again
+- `ladder`: `take` (a price per number of adds over `position.avg_price`: times numbers, or times multiples that vary
+  by bar and symbol or read `position.age`, placed again at each decision; or a price of the market data placed again
   at each decision), `after` (with `part=`), `when`.
 - `market`: per side one `stop` and one `take` in `by_side` (`position.open_price` -+ a number times one volatility
   expression), `after`, `when`, all closing the whole position.

@@ -19,9 +19,10 @@ import numpy as np
 import pandas as pd
 from numba import njit
 
+from jet.engine import ladder
 from jet.engine import target as engine
 from jet.engine.exchange import equity, set_quotes
-from jet.expressions import Binary, Const, Expr, Iff, Unary
+from jet.expressions import Binary, Const, Expr, Iff, PositionValue, Unary
 from jet.lengths import Length
 from jet.schedules import Times
 
@@ -386,6 +387,89 @@ class TargetCode:
                 return i
         items.append(node)
         return len(items) - 1
+
+
+
+class TakeCode:
+    """
+    A ladder's take written as position.avg_price times multiples that vary by bar and symbol or read position.age,
+    generated as numba code.
+
+      1. One multiple per number of adds filled, the last one serving more adds; the parts of a multiple without a
+         position value are evaluated on the data into arrays (LadderRules.take_inputs).
+      2. `position.age` is the ladder's age at the decision in ns, the decision's time less the open of its first fill's
+         bar, as the TimeExit blocks read it: `position.age / "1d"` is in days.
+      3. At each decision, before the ladder's own decide, the multiples are computed for every open ladder of the
+         universe into Ladders.take_factor. The take is then cancelled and placed again at the average entry times the
+         multiple for the adds filled (jet.engine.ladder.place_take); a multiple that is NaN places no take.
+    """
+
+    factors: list[Expr]  # - the multiple of position.avg_price per number of adds filled
+    n_adds: int  # - the ladder's number of adds
+    inputs: list[Expr]  # - the parts without position values, in the order of the generated code
+    codes: list[str]  # - code of each multiple
+
+    def __init__(self, factors: list[Expr], n_adds: int) -> None:
+        self.factors, self.n_adds, self.inputs = factors, n_adds, []
+        self.codes = [self._code(f) for f in factors]
+
+    def arrays(self, sim: "Simulator") -> np.ndarray:
+        """
+        The inputs as the generated code reads them at decision k and symbol c: (inputs, bars, symbols).
+        """
+        if not self.inputs:
+            return np.zeros((0, 0, 0))
+        out = np.empty((len(self.inputs), sim.data.bars, sim.data.n_symbols))
+        for i, x in enumerate(self.inputs):
+            out[i] = sim.cached("take_input", (x,), lambda x=x: sim.full(x, np.float64).T.copy())
+        return out
+
+    def module(self) -> types.SimpleNamespace:
+        """
+        The tactic's module for the engine: jet.engine.ladder with the generated decide in front of its own.
+        """
+        scope = dict(np=np, ladder_decide=ladder.decide)
+        exec(compile(self.source(), "<jet take>", "exec"), scope)
+        return types.SimpleNamespace(
+            decide=njit(scope["decide"]), on_join=ladder.on_join, on_leave=ladder.on_leave, on_fill=ladder.on_fill,
+            Tag=ladder.Tag,
+        )  # fmt: skip
+
+    def source(self) -> str:
+        lines = [
+            "def decide(ex, v, lad, r, k, t, enter):",
+            "    member, on, started, factor = ex.member, lad.on, lad.started, lad.take_factor",
+            "    for c in range(len(on)):",
+            "        if member[c] == 1 and on[c] == 1:",
+            "            age = float(t - started[c])",
+        ]
+        lines += [f"            factor[c, {j}] = {self.codes[min(j, len(self.codes) - 1)]}" for j in range(self.n_adds + 1)]  # fmt: skip
+        lines += ["    ladder_decide(ex, v, lad, r, k, t, enter)"]
+        return "\n".join(lines) + "\n"
+
+    def _code(self, node: Expr) -> str:
+        # - the code of a node; parts without position values become inputs, read at the decision's bar and symbol
+        match node:
+            case Const(value=value):
+                if isinstance(value, bool):
+                    return repr(value)
+                return "np.nan" if np.isnan(value) else repr(float(value))
+            case PositionValue(name="age"):
+                return "age"
+            case PositionValue(name=name):
+                raise NotImplementedError(f"position.{name} in a take's multiple is not built yet: position.age is")
+            case _ if not any(isinstance(n, PositionValue) for n in node.nodes()):
+                return f"r.take_inputs[{TargetCode._index(self.inputs, node)}, k, c]"
+            case Binary(op=op, left=left, right=right):
+                return f"({self._code(left)} {op} {self._code(right)})"
+            case Unary(op="-", operand=x):
+                return f"(-{self._code(x)})"
+            case Unary(op="abs", operand=x):
+                return f"abs({self._code(x)})"
+            case Iff(condition=cond, a=a, b=b):
+                return f"({self._code(a)} if {self._code(cond)} else {self._code(b)})"
+            case _:
+                raise NotImplementedError(f"{node!r} over position values in a take is not generated yet")
 
 
 portfolio = Portfolio()
