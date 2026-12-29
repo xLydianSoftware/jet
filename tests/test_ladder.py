@@ -190,11 +190,13 @@ class PlannedLadder(IStrategy):
             rest = x.level_qty[k] - x.level_filled[k]
             if rest < i.min_size and not self.raise_to_min:
                 continue
+            # - an add over the market fills inside ctx.trade: its fill is in level_filled when the order comes back
+            filled = x.level_filled[k]
             order = self._send(ctx, i, self._buy(ctx, i, rest, x.level_price[k]), x.level_price[k], ("add", k))
             if order is None:
                 continue
             x.level_order[k] = order
-            x.level_qty[k] = x.level_filled[k] + order.quantity
+            x.level_qty[k] = filled + order.quantity
 
     def _place_take(self, ctx: IStrategyContext, i: Instrument, x: SymbolLadder) -> None:
         p = ctx.get_position(i)
@@ -322,6 +324,28 @@ class TestLadder:
         jet = self.panel.jet(self.jet_strategy())
         assert len(qubx) > 20
         pd.testing.assert_frame_equal(jet, qubx, check_exact=True)
+
+
+
+class TestLadderAddsFilledWhenPlaced(TestLadder):
+    """
+    Bars moving 0.5 % a minute: adds placed under a first fill the price has already passed fill as they are placed
+    (Qubx fills them inside ctx.trade, before the order comes back), and each level is bought once.
+    """
+
+    panel = Panel(seed=5, step=0.005)
+
+    def test_each_level_is_bought_once(self) -> None:
+        run = self.panel.jet_result(self.jet_strategy())
+        assert run.counts["add_filled_at_placement"] > 0
+        bought, held = set(), {}
+        for f in run.fills.itertuples():
+            if f.qty > 0 and held.get(f.symbol, 0.0) <= 0:
+                bought = {b for b in bought if b[0] != f.symbol}
+            if f.tag == "add":
+                assert (f.symbol, f.level) not in bought, f"{f.symbol} add {f.level} bought again at {f.time}"
+                bought.add((f.symbol, f.level))
+            held[f.symbol] = round(held.get(f.symbol, 0.0) + f.qty, 9)
 
 
 class TestLadderRaisedToMinimum(TestLadder):

@@ -223,8 +223,8 @@ def after_fill(ex, v, lad, r, c, qty, price, tag, level, t):
 
 @njit(cache=True)
 def place_adds(ex, v, lad, r, c, t):
-    # - places a resting buy on every level neither filled nor resting. The level's quantity becomes its filled part
-    # - plus the order.
+    # - places a resting buy on every level neither filled nor resting. The level's quantity becomes what it had filled
+    # - before the order plus the order.
     if lad.adds_allowed[c] == 0:
         return
     for k in range(lad.level_qty.shape[1]):
@@ -233,6 +233,8 @@ def place_adds(ex, v, lad, r, c, t):
         rest = lad.level_qty[c, k] - lad.level_filled[c, k]
         if rest < v.min_size[c] and r.raise_to_min == 0:
             continue
+        # - what the level had bought before this order: an add filled as it is placed is already counted below
+        filled = lad.level_filled[c, k]
         oid = place(ex, v, c, OrderKind.LIMIT, buy_size(ex, v, r, c, rest, lad.level_price[c, k]), lad.level_price[c, k], Tag.ADD.value, k, False, t)  # fmt: skip
         if oid < 0:
             # - not taken: tried again at the next decision
@@ -244,7 +246,7 @@ def place_adds(ex, v, lad, r, c, t):
             after_fill(ex, v, lad, r, c, ex.filled_qty[0], ex.filled_price[0], Tag.ADD.value, k, t)
             cancel(ex, c, lad.take_id[c])
         lad.level_id[c, k] = oid
-        lad.level_qty[c, k] = lad.level_filled[c, k] + size
+        lad.level_qty[c, k] = filled + size
 
 
 @njit(cache=True)
