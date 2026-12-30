@@ -281,16 +281,16 @@ class Named(Instruments):
     def evaluate(self, data: Any) -> np.ndarray:
         return self.mask_of(data, self.of) & self._data_rows(data, set(self.names))[:, None]
 
-    def ohlc(self, timeframe: str | None = None) -> Any:
+    def ohlc(self, timeframe: str | None = None, tz: str | None = None) -> Any:
         """
         Bars of the rows. One row's bars of another timeframe than the data's are read as their own series
-        (jet.expressions.Bars), e.g. U["BTCUSDT"].ohlc("1d").close.
+        (jet.expressions.Bars), e.g. U["BTCUSDT"].ohlc("1d").close; with `tz`, days on that clock (Expr.ohlc).
         """
         if timeframe is not None and len(self.names) == 1:
             from jet.expressions import Bars
 
-            return Bars(timeframe, self.names[0])
-        return super().ohlc(timeframe)
+            return Bars(timeframe, self.names[0], tz)
+        return super().ohlc(timeframe, tz)
 
     def children(self) -> tuple[Expr, ...]:
         return (self.of,)

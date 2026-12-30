@@ -22,6 +22,7 @@ session calendar ("XNAS") a day counts sessions. NaN is "no value": methods skip
 | `U.base`, `U.quote`, `U.symbol`, `U.exchange`, `U.market_type`, `U.listed_at`, `U.delisted_at`, `U.tick_size`, `U.lot_size`, `U.min_size`, `U.min_notional` | the row's Qubx Instrument (times in ns: `U.time - U.listed_at >= "30d"`) |
 | `U.time`, `U.age` | the bar's open time (ns); the history the row's series holds at a decision |
 | `U.ohlc()`, `U.ohlc("1d").close`, `Bars("1d", "BTCUSDT").close` | whole bars for indicators over bars; bars of a longer timeframe (read from the last bar closed); one symbol's series |
+| `U.ohlc("1d", tz="America/New_York+6h").close` | days from midnight to midnight on a clock (tz as `at(..., tz=)` reads it): here from 18:00 New York, 23 or 25 hours when New York changes its clock; cut from the data's bars (shorter than a day, none crossing the clock's midnight); read from the last day closed. Other timeframes with tz raise |
 | `U.days_until(frame, on="date", by="symbol")` | days to the row's next date in a frame |
 | `InUniverse()` | true where the symbol is in the strategy's universe |
 | `Array(values, "name")` | values computed elsewhere, already on the data's bars (rows x bars, or bars for all rows) |

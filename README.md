@@ -110,6 +110,7 @@ read it.
 |---|---|---|
 | `U.open`, `U.high`, `U.low`, `U.close`, `U.volume` | | the bars of the data's timeframe |
 | `U.ohlc()`, `U["BTCUSDT"].ohlc("1d").close` | | whole bars, for indicators over bars; one row's bars of another timeframe |
+| `U.ohlc("1d", tz="America/New_York+6h")` | | days from midnight to midnight on a clock (here 18:00 New York), cut from the data's bars; a decision reads the last day closed by its time |
 | `U.base`, `U.quote`, `U.exchange`, `U.symbol`, `U.listed_at`, `U.delisted_at`, ... | | any field of the row's Qubx Instrument (times as ns) |
 | `U.time`, `U.age` | | the bar's open time; the history the row's series holds at a decision |
 | `U.quote_volume` | `quote_volume=True` | |

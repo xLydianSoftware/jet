@@ -88,6 +88,12 @@ class MarketData:
     # - fields read at a finer timeframe than the bars (load(..., fields_timeframe=...)), on their own grid: data of the
     # - same rows whose tables hold them (None: none)
     fine: Any = None
+    # - daily bars cut on a clock (coarse(..., tz=...)): the clock, as at(..., tz=) reads it, and each bar's real open
+    # - and close in ns, its midnights on that clock; the grid then holds the bars' dates (None: bars from the grid,
+    # - `timeframe` long)
+    tz: str | None = None
+    opens: np.ndarray | None = None
+    closes: np.ndarray | None = None
     grid: np.ndarray = field(init=False)  # - bar open times in ns, derived from start and timeframe
     bar_ns: int = field(init=False)  # - bar length in ns
     _instruments: list | None = field(default=None, init=False)  # - each row's Instrument, kept once looked up
@@ -155,17 +161,25 @@ class MarketData:
         """
         return expr.evaluate(self)
 
-    def coarse(self, timeframe: Any) -> "MarketData":
+    def coarse(self, timeframe: Any, tz: str | None = None) -> "MarketData":
         """
         The data's bars aggregated into bars of `timeframe`, a whole number of the data's bars, as Qubx's simulator
         builds a strategy's longer bars from the data's: open the first, high the highest, low the lowest, close the
-        last, volumes summed; NaN where no bar of the data falls in. Kept once made.
+        last, volumes summed; NaN where no bar of the data falls in. With `tz`, days from midnight to midnight on that
+        clock (days_on). Kept once made.
         """
         tf = Length.of(timeframe)
         tf.bars(self.bar_ns)
-        if tf.ns not in self._coarse:
-            start = int(self.grid[0] - self.grid[0] % tf.ns)
-            idx = (self.grid - start) // tf.ns
+        key = (tf.ns, tz)
+        if key not in self._coarse:
+            opens = closes = None
+            if tz is None:
+                start = int(self.grid[0] - self.grid[0] % tf.ns)
+                idx = (self.grid - start) // tf.ns
+            else:
+                if tf.ns != self.DAY_NS:
+                    raise NotImplementedError(f"bars of {tf.text} on a clock (tz={tz!r}): days, '1d', are built")
+                start, idx, opens, closes = self.days_on(tz)
             n = int(idx[-1]) + 1
 
             def agg(a: np.ndarray | None, how: str) -> np.ndarray | None:
@@ -177,33 +191,64 @@ class MarketData:
                 out[:, r.index.to_numpy()] = r.to_numpy().T
                 return out
 
-            self._coarse[tf.ns] = MarketData(
+            self._coarse[key] = MarketData(
                 pd.Timestamp(start), tf.text, self.symbols, agg(self.open, "first"), agg(self.high, "max"),
                 agg(self.low, "min"), agg(self.close, "last"), self.tick_size, self.lot_size, self.min_size,
                 self.min_notional, volume=agg(self.volume, "sum"), bought_volume=agg(self.bought_volume, "sum"),
                 quote_volume=agg(self.quote_volume, "sum"), aux=self.aux, exchange=self.exchange,
                 market_type=self.market_type, quote=self.quote, calendar=self.calendar, exchanges=self.exchanges,
+                tz=tz, opens=opens, closes=closes,
             )  # fmt: skip
-        return self._coarse[tf.ns]
+        return self._coarse[key]
 
-    def one_series(self, symbol: str, timeframe: Any) -> "MarketData":
+    def days_on(self, tz: str) -> tuple[int, np.ndarray, np.ndarray, np.ndarray]:
+        """
+        The data's bars cut into days of the clock `tz` (jet.schedules.Times.zone), from midnight to midnight on it: 23
+        or 25 hours on the days its zone changes its clock. Returns the first day's date (ns, its midnight in UTC), each
+        bar's day (0 the first), and each day's real open and close (ns). A bar the clock's midnight falls inside raises
+        an error, as do daily bars.
+        """
+        from jet.schedules import Times
+
+        name, shift = Times.zone(tz)
+        if self.bar_ns >= self.DAY_NS:
+            raise ValueError(f"days on the clock {tz!r} are cut from the data's bars, which are daily already ({self.timeframe.text}): load shorter bars, e.g. '1h'")  # fmt: skip
+        step = pd.Timedelta(hours=shift)
+        wall = lambda t: pd.DatetimeIndex(t).tz_localize("UTC").tz_convert(name).tz_localize(None) + step  # noqa: E731
+        day, last = wall(self.grid).normalize(), wall(self.grid + (self.bar_ns - 1)).normalize()
+        if (crossed := np.flatnonzero(day != last)).size:
+            at = pd.Timestamp(int(self.grid[crossed[0]]))
+            raise ValueError(f"days on the clock {tz!r}: the data's {self.timeframe.text} bars cross its midnight (the bar of {at} UTC): load bars that end there, e.g. '1h'")  # fmt: skip
+        dates = pd.date_range(day[0], day[-1], freq="D")
+
+        def midnight(d: pd.DatetimeIndex) -> np.ndarray:
+            # - the clock's midnights in UTC; a time its zone passes twice is taken the first time, as Times.between does
+            utc = (d - step).tz_localize(name, ambiguous=np.ones(len(d), dtype=bool), nonexistent="shift_forward")
+            return utc.tz_convert("UTC").tz_localize(None).asi8
+
+        idx = ((day - day[0]) // pd.Timedelta(days=1)).to_numpy(np.int64)
+        return int(dates[0].value), idx, midnight(dates), midnight(dates + pd.Timedelta(days=1))
+
+    def one_series(self, symbol: str, timeframe: Any, tz: str | None = None) -> "MarketData":
         """
         One symbol's bars of `timeframe` as data of one row: its series loaded with the data (`series`), with its own
-        history, else the data's row of the symbol aggregated (coarse).
+        history, else the data's row of the symbol aggregated (coarse). With `tz`, days on that clock, cut from the row.
         """
         tf = Length.of(timeframe)
-        frame = self.series.get((symbol, tf.text))
+        frame = self.series.get((symbol, tf.text)) if tz is None else None
         if frame is None:
             if symbol not in self.symbols:
+                if tz is not None:
+                    raise KeyError(f"Bars({tf.text!r}, {symbol!r}, tz={tz!r}): days on a clock are cut from the data's row of {symbol}, and the data has none")  # fmt: skip
                 raise KeyError(f"Bars({tf.text!r}, {symbol!r}): no such series in the data and no row of {symbol} to make it from")  # fmt: skip
-            whole, c = self.coarse(tf), self.symbols.index(symbol)
+            whole, c = self.coarse(tf, tz), self.symbols.index(symbol)
             ex, plain = self.row_pairs()[c]
             pick = lambda a: None if a is None else a[c : c + 1]  # noqa: E731
             return MarketData(
                 pd.Timestamp(int(whole.grid[0])), tf.text, [plain], pick(whole.open), pick(whole.high), pick(whole.low),
                 pick(whole.close), whole.tick_size[c : c + 1], whole.lot_size[c : c + 1], whole.min_size[c : c + 1],
                 whole.min_notional[c : c + 1], volume=pick(whole.volume), bought_volume=pick(whole.bought_volume),
-                quote_volume=pick(whole.quote_volume), exchange=ex,
+                quote_volume=pick(whole.quote_volume), exchange=ex, tz=tz, opens=whole.opens, closes=whole.closes,
             )  # fmt: skip
         times = pd.DatetimeIndex(frame.index)
         grid = pd.date_range(times[0], times[-1], freq=pd.Timedelta(tf.ns, "ns"))

@@ -579,14 +579,17 @@ class Expr:
             return InstrumentField(name, rows)
         return Column(name, rows)
 
-    def ohlc(self, timeframe: str | None = None) -> "Ohlc":
+    def ohlc(self, timeframe: str | None = None, tz: str | None = None) -> "Ohlc":
         """
         The rows' whole bars, read by indicators over bars (ta.atr(U.ohlc(), 14)), with their fields:
         U.ohlc("1h").close. `timeframe` None: the data's bars; a longer one: the data's bars aggregated into it
         (MarketData.coarse), and what reads only them is computed on them and read at each decision from the last bar
         closed by then. A series loaded on its own, with its own history, is Bars(timeframe, symbol).
+
+        With `tz`, days from midnight to midnight on that clock, as at(..., tz=) reads it: U.ohlc("1d",
+        tz="America/New_York+6h"), days from 18:00 New York. Without it, days from 00:00 UTC.
         """
-        return Ohlc(self, timeframe)
+        return Ohlc(self, timeframe, tz)
 
     def isin(self, values: Any) -> "Expr":
         """
@@ -863,17 +866,21 @@ class Column(Expr):
     rows: Any = None  # - set the column is read off (None: the strategy's universe)
     timeframe: Any = None  # - timeframe of the bars (None: the data's)
     symbol: str | None = None  # - one symbol's bars (Bars), the same value on every row (None: each row's own)
+    tz: str | None = None  # - the clock daily bars are cut on (None: from 00:00 UTC)
 
     def evaluate(self, data: Any) -> np.ndarray:
-        Ohlc.check(self.timeframe, data, repr(self))
+        Ohlc.check(self.timeframe, data, repr(self), self.tz)
         return data.column(self.name)
 
     def children(self) -> tuple[Expr, ...]:
         return () if self.rows is None else (self.rows,)
 
     def __repr__(self) -> str:
+        clock = "" if self.tz is None else f", tz={self.tz!r}"
         if self.symbol is not None:
-            return f"Bars({self.timeframe.text!r}, {self.symbol!r}).{self.name}"
+            return f"Bars({self.timeframe.text!r}, {self.symbol!r}{clock}).{self.name}"
+        if self.tz is not None:
+            return f"{Ohlc(self.rows, self.timeframe, self.tz)!r}.{self.name}"
         return self.name if self.rows is None else f"{self.rows!r}.{self.name}"
 
 
@@ -889,12 +896,30 @@ class Ohlc(Expr):
 
     rows: Any = None  # - set the bars are read off (None: the strategy's universe)
     timeframe: Any = None  # - timeframe of the bars (None: the data's)
+    tz: str | None = None  # - the clock daily bars are cut on, as at(..., tz=) reads it (None: from 00:00 UTC)
 
     FIELDS = ("open", "high", "low", "close", "volume", "bought_volume", "quote_volume")  # - fields read off the bars
 
     def __post_init__(self) -> None:
         if self.timeframe is not None:
             self.timeframe = Length.of(self.timeframe)
+        Ohlc.clock(self.timeframe, self.tz)
+
+    @staticmethod
+    def clock(timeframe: Any, tz: str | None) -> None:
+        """
+        Raises an error for a clock days are not cut on: one Times.zone does not read, no timeframe, or a timeframe
+        other than a day.
+        """
+        if tz is None:
+            return
+        from jet.schedules import Times
+
+        Times.zone(tz)
+        if timeframe is None:
+            raise ValueError(f"ohlc(tz={tz!r}) cuts days on that clock: give the timeframe, ohlc('1d', tz={tz!r})")
+        if Length.of(timeframe).ns != Length.of("1d").ns:
+            raise NotImplementedError(f"ohlc({Length.of(timeframe).text!r}, tz={tz!r}): days on a clock, '1d', are built; other timeframes on a clock are not")  # fmt: skip
 
     def evaluate(self, data: Any) -> Any:
         raise TypeError("ohlc is read by indicators over whole bars, e.g. ta.atr(U.ohlc(), 14). It has no value of its own")  # fmt: skip
@@ -902,7 +927,7 @@ class Ohlc(Expr):
     def __getattr__(self, name: str) -> Any:
         if name not in self.FIELDS:
             raise AttributeError(f"bars have no field {name!r}. Their fields: {', '.join(self.FIELDS)}")
-        return Column(name, self.rows, self.timeframe)
+        return Column(name, self.rows, self.timeframe, None, self.tz)
 
     def __dir__(self) -> list[str]:
         return sorted({*super().__dir__(), *self.FIELDS})
@@ -911,17 +936,20 @@ class Ohlc(Expr):
         return () if self.rows is None else (self.rows,)
 
     @staticmethod
-    def check(timeframe: Any, data: Any, what: str) -> None:
+    def check(timeframe: Any, data: Any, what: str, tz: str | None = None) -> None:
         """
-        Raises an error when bars of `timeframe` reach an evaluation on other bars: an expression mixing them with the
-        data's bars in one value (the parts reading only `timeframe` are computed on their own bars).
+        Raises an error when bars of `timeframe` (days on the clock `tz`) reach an evaluation on other bars: an
+        expression mixing them with the data's bars in one value (the parts reading only `timeframe` are computed on
+        their own bars).
         """
-        if timeframe is not None and Length.of(timeframe).ns != data.bar_ns:
-            raise NotImplementedError(f"{what}: bars of {timeframe} mixed with the data's bars in one value; compute the {timeframe} part on its own (it is read at each decision from its last closed bar)")  # fmt: skip
+        if timeframe is not None and (Length.of(timeframe).ns != data.bar_ns or tz != data.tz):
+            bars = f"bars of {timeframe}" if tz is None else f"days on the clock {tz!r}"
+            raise NotImplementedError(f"{what}: {bars} mixed with other bars in one value; compute the {timeframe} part on its own (it is read at each decision from its last closed bar)")  # fmt: skip
 
     def __repr__(self) -> str:
         rows = "" if self.rows is None else f"{self.rows!r}."
-        return f"{rows}ohlc({'' if self.timeframe is None else repr(self.timeframe.text)})"
+        clock = "" if self.tz is None else f", tz={self.tz!r}"
+        return f"{rows}ohlc({'' if self.timeframe is None else repr(self.timeframe.text)}{clock})"
 
 
 @dataclass(eq=False)
@@ -1279,15 +1307,18 @@ class Bars:
 
     timeframe: Length  # - timeframe of the bars, e.g. "1d"
     symbol: str  # - symbol whose bars are read
+    tz: str | None  # - the clock daily bars are cut on, from the data's row of the symbol (None: from 00:00 UTC)
 
-    def __init__(self, timeframe: str, symbol: str) -> None:
+    def __init__(self, timeframe: str, symbol: str, tz: str | None = None) -> None:
         self.timeframe = Length(timeframe)
         self.symbol = symbol
+        self.tz = tz
+        Ohlc.clock(self.timeframe, tz)
 
     def __getattr__(self, name: str) -> "Column":
         if name not in self.FIELDS:
             raise AttributeError(f"bars have no field {name!r}. Their fields: {', '.join(self.FIELDS)}")
-        return Column(name, None, self.timeframe, self.symbol)
+        return Column(name, None, self.timeframe, self.symbol, self.tz)
 
     def __dir__(self) -> list[str]:
         return sorted({*super().__dir__(), *self.FIELDS})
@@ -1296,6 +1327,8 @@ class Bars:
         """
         The close over the close `length` earlier, minus 1, counted in the series' bars.
         """
+        if self.tz is not None:
+            raise NotImplementedError(f"Bars({self.timeframe.text!r}, {self.symbol!r}, tz={self.tz!r}).ret(...) is not built: write .close.ret({length!r})")  # fmt: skip
         return SeriesRet(SeriesColumn(self, "close"), length)
 
 

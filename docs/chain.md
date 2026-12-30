@@ -504,6 +504,34 @@ only the tactic.
    a stop or a take, a reversal and a repeated side, against Qubx's SignalRiskPositionTracker per side (one tracker
    for both sides gives the same fills there).
 
+## Daily bars on a clock
+
+```python
+clock = "America/New_York+6h"                       # - midnight on this clock is 18:00 New York
+nq = U["USATECHIDXUSD"].ohlc("1d", tz=clock)        # - days from 18:00 to 18:00 New York
+btc = U["BTCUSDT"].ohlc("1d")                       # - days from 00:00 UTC, as before
+```
+
+Agreed: `tz` an argument of `ohlc`, read as `at(..., tz=)` reads it (jet.schedules.Times.zone); `load` takes none, so
+markets with different days can share one load.
+
+1. With `tz`, each day runs from midnight to midnight on that clock (MarketData.days_on): 23 or 25 hours on the days its
+   zone changes its clock (2025-03-09 and 2025-11-02 for New York). The days are cut from the data's bars, which must
+   be shorter than a day and none of which may cross the clock's midnight; otherwise an error. Other timeframes with
+   `tz` raise: not built.
+2. The daily bars keep one bar per date on their grid and each day's real open and close (MarketData.opens, closes). A
+   decision reads the last day whose real close is at or before its time (Evaluation.as_of_closed): at 17:59:59 New
+   York the day before, from 18:00:00 the day just closed.
+3. Daily bars are kept by (timeframe, symbol, clock), so days on two clocks in one chain stay apart: values over each
+   are computed on their own days and combined at the decisions, e.g. `iff(nq.close > btc.close, 1.0, -1.0)`. One
+   symbol's days on a clock are cut from the data's row of it, never from a series loaded on UTC days;
+   `Bars(..., tz=...).ret(...)` is not built (`.close.ret(...)` is).
+4. Without `tz` the days are the same as before, from 00:00 UTC.
+5. Check: tests/test_day_clock.py: each day's open, high, low and close against pandas on 1-minute bars, over both 2025
+   New York clock changes; the decisions one minute before and at 18:00 New York; every decision against pandas; two
+   clocks in one chain; no clock giving pandas' UTC days. Reading the days by their grid instead of their real closes
+   fails 4 of them.
+
 ## IC of a value, research only
 
 Agreed before building: the spellings `x.forward(length, after=)` and `f.ic(targets)`, the targets being expressions

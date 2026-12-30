@@ -82,7 +82,8 @@ class Evaluation:
         self._coarse = {}
         # - Held.taken_fine's values by the held value (fine_taken)
         self._fine_taken: dict[int, tuple[Expr, Any]] = {}
-        # - (timeframe ns, symbol) of the bars this Evaluation is for, when it is one made by coarse(); None otherwise
+        # - (timeframe ns, symbol, clock) of the bars this Evaluation is for, when it is one made by coarse(); None
+        # - otherwise
         self.series_of: tuple | None = None
         # - True for expr(data), where every bar is read whole (its close is the bar's close): a row of the store's
         # - feature tables on its own bar. False in runs: a decision inside a bar reads the bar before's row
@@ -103,6 +104,10 @@ class Evaluation:
     @property
     def bar_ns(self) -> int:
         return self.data.bar_ns
+
+    @property
+    def tz(self) -> str | None:
+        return self.data.tz
 
     @property
     def laid_from(self) -> tuple[int, np.ndarray] | None:
@@ -221,8 +226,8 @@ class Evaluation:
         if id(expr) in self._shared:
             return self._shared[id(expr)]
         key = self.timeframe_of(expr)
-        own = key is not None and (key[0].ns, key[1]) == self.series_of
-        if key is not None and not own and (key[0].ns != self.data.bar_ns or key[1] is not None):
+        own = key is not None and (key[0].ns, key[1], key[2]) == self.series_of
+        if key is not None and not own and (key[0].ns != self.data.bar_ns or key[1] is not None or key[2] is not None):
             coarse = self.coarse(*key)
             value = self.as_of_closed(coarse.value(expr), coarse)
             if key[1] is not None:
@@ -249,9 +254,10 @@ class Evaluation:
     @staticmethod
     def timeframe_of(expr: Expr) -> Any:
         """
-        (timeframe, symbol) of the bars an expression reads when it reads only bars of one timeframe other than the
-        data's (U.ohlc("1h").close on 1m data), or one symbol's bars (Bars), and nothing else of the data's grid; else
-        None. The symbol is None for every row's own bars.
+        (timeframe, symbol, clock) of the bars an expression reads when it reads only bars of one timeframe other than
+        the data's (U.ohlc("1h").close on 1m data), or one symbol's bars (Bars), or days on one clock (U.ohlc("1d",
+        tz=...)), and nothing else of the data's grid; else None. The symbol is None for every row's own bars, the clock
+        None for days from 00:00 UTC.
         """
         from jet.expressions import Binary, Column, Const, Iff, Lag, Ohlc, Unary
         from jet.indicators import QubxOutput
@@ -269,7 +275,7 @@ class Evaluation:
                     else:
                         tf = Length.of(n.timeframe)
                         symbol = getattr(n, "symbol", None) if isinstance(n, Column) else None
-                        found[(tf.ns, symbol)] = (tf, symbol)
+                        found[(tf.ns, symbol, n.tz)] = (tf, symbol, n.tz)
                 case Const():
                     pass
                 case (
@@ -285,17 +291,17 @@ class Evaluation:
         walk(expr)
         return next(iter(found.values())) if len(found) == 1 and not other else None
 
-    def coarse(self, tf: Any, symbol: str | None = None) -> "Evaluation":
+    def coarse(self, tf: Any, symbol: str | None = None, tz: str | None = None) -> "Evaluation":
         """
         The Evaluation of bars of `tf`: every row's own bars aggregated from the data's (MarketData.coarse), or with
-        `symbol` that one symbol's bars, its series loaded with the data if any, else its row aggregated. Each series
-        from its first bar, a decision at each bar's last second. Kept once made.
+        `symbol` that one symbol's bars, its series loaded with the data if any, else its row aggregated; with `tz`, days
+        on that clock. Each series from its first bar, a decision at each bar's last second. Kept once made.
         """
-        key = (tf.ns, symbol)
+        key = (tf.ns, symbol, tz)
         if key not in self._coarse:
             from jet.engine.exchange import Bars
 
-            data = self.data.coarse(tf) if symbol is None else self.data.one_series(symbol, tf)
+            data = self.data.coarse(tf, tz) if symbol is None else self.data.one_series(symbol, tf, tz)
             universe = np.ones((data.n_symbols, data.bars), dtype=np.bool_)
             offsets = np.array(Bars.update_offsets(data.bar_ns, int(self.offsets[0] // 1_000_000_000)), dtype=np.int64)  # fmt: skip
             ev = Evaluation(data, universe, 0, tuple(range(data.n_symbols)), offsets, 0, 0, data.bar_ns - 1_000_000_000, ())  # fmt: skip
@@ -306,12 +312,13 @@ class Evaluation:
     def as_of_closed(self, v: Any, ev: "Evaluation") -> np.ndarray:
         """
         Values on the bars of `ev` (Evaluation.coarse) read on the data's bars: at each decision, the value of the last
-        of those bars closed by then (NaN before the first).
+        of those bars closed by then (NaN before the first), by their real closes for days on a clock.
         """
         coarse = ev.data
         v = np.asarray(v, dtype=np.float64)
         v = np.broadcast_to(v, (v.shape[0] if v.ndim == 2 else 1, coarse.bars))
-        j = np.searchsorted(coarse.grid + coarse.bar_ns, self.data.grid + self.decide_at, side="right") - 1
+        closes = coarse.grid + coarse.bar_ns if coarse.closes is None else coarse.closes
+        j = np.searchsorted(closes, self.data.grid + self.decide_at, side="right") - 1
         out = np.full((v.shape[0], self.data.bars), np.nan)
         out[:, j >= 0] = v[:, j[j >= 0]]
         return out

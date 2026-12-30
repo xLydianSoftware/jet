@@ -79,6 +79,7 @@ lookback, and at least one bar past the last one: the data's last bar has no dec
 | only when RSI is under 30 | `iff(ta.rsi(close, 14) < 30, 1)` (NaN elsewhere: no new target) |
 | last day's funding | `U.funding_payment.sum("1d")` |
 | a daily value on hourly bars | `x.at("@00:00:01")` (held all day), or `U["BTCUSDT"].ohlc("1d").close` |
+| days that start at another hour (a futures session) | `U.ohlc("1d", tz="America/New_York+6h")`: days from 18:00 New York |
 | clip outliers / quintiles | `x.winsorize(0.01, across="symbols")`, `x.qcut(5, across="symbols")` |
 
 **4. Size**: the tactic's target is signal x sizing.
