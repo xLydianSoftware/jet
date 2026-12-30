@@ -207,6 +207,9 @@ class Exchange(structref.StructRefProxy):
         "order_at_price",  # - 1 if the stop fills at the stop price rather than the quote
         "order_crossed",  # - 1 if the stop was already triggered when placed (filled at the next update)
         "order_fill_price",  # - fill price of an already triggered stop
+        # - time (ns) the order was placed: an already triggered stop's fill is booked at the next update with this time,
+        # - as qubx.backtester.ome's deferred execution report carries it
+        "order_time",
         "order_tag",  # - tactic's tag of the order in each slot
         "order_level",  # - tactic's level of the order in each slot (ladder add level or Market side)
         "cash",  # - cash of each account: one account, or one per exchange (SimulationSettings capital per exchange)
@@ -221,6 +224,7 @@ class Exchange(structref.StructRefProxy):
         "fills",  # - fill table (Fill columns), first n_fills rows used, grows when full
         "n_fills",  # - number of fills
         "pending",  # - fills collected by match and not booked yet (Pending columns), first n_pending rows used
+        "pending_time",  # - time (ns) of each pending fill, -1 for the update's time
         "n_pending",  # - number of pending fills
         "counts",  # - number of times each rare path ran (indexed by Rare)
         "paid",  # - funding payments (time, symbol, amount received), first n_paid rows used, grows when full
@@ -240,7 +244,7 @@ class Exchange(structref.StructRefProxy):
             next_time=np.full(n, highest),
             order=np.zeros(n, dtype=np.int64),
         )  # fmt: skip
-        orders = {f: np.zeros((n, slots), dtype=np.int64) for f in ("order_on", "order_id", "order_stop", "order_at_price", "order_crossed", "order_tag", "order_level")}  # fmt: skip
+        orders = {f: np.zeros((n, slots), dtype=np.int64) for f in ("order_on", "order_id", "order_stop", "order_at_price", "order_crossed", "order_tag", "order_level", "order_time")}  # fmt: skip
         orders |= {f: np.zeros((n, slots)) for f in ("order_qty", "order_price", "order_fill_price")}
         run = dict(
             n_order=np.zeros(1, dtype=np.int64), reordered=np.zeros(1, dtype=np.int64),
@@ -251,6 +255,7 @@ class Exchange(structref.StructRefProxy):
             next_id=np.ones(1, dtype=np.int64), placed_size=np.zeros(1), filled_now=np.zeros(1, dtype=np.int64),
             filled_qty=np.zeros(1), filled_price=np.zeros(1), fills=np.empty((fill_cap, len(Fill))),
             n_fills=np.zeros(1, dtype=np.int64), pending=np.empty((n * slots, len(Pending))),
+            pending_time=np.full(n * slots, -1, dtype=np.int64),
             n_pending=np.zeros(1, dtype=np.int64), counts=np.zeros(len(Rare), dtype=np.int64),
             paid=np.empty((fill_cap, 3)), n_paid=np.zeros(1, dtype=np.int64),
         )  # fmt: skip
@@ -491,9 +496,10 @@ def place(ex, v, c, kind, amount, price, tag, level, at_price, t):
     ex.order_tag[c, s] = tag
     ex.order_level[c, s] = level
     ex.order_crossed[c, s] = 0
+    ex.order_time[c, s] = t
     bounds(ex, c)
     if kind == OrderKind.STOP and ((qty > 0 and ex.ask[c] >= px) or (qty < 0 and ex.bid[c] <= px)):
-        # - filled at placement, reported at the next update (qubx.backtester.ome)
+        # - filled at placement, reported at the next update with the placement's time (qubx.backtester.ome)
         ex.counts[Rare.STOP_CROSSED_AT_PLACEMENT.value] += 1
         ex.order_crossed[c, s] = 1
         ex.order_fill_price[c, s] = px if at_price else (ex.ask[c] if qty > 0 else ex.bid[c])
@@ -566,8 +572,10 @@ def has_orders_besides(ex, c, tag):
 
 
 @njit(cache=True)
-def collect(ex, c, s, price, taker):
+def collect(ex, c, s, price, taker, at):
+    # - `at`: the fill's time, -1 for the update's
     k = ex.n_pending[0]
+    ex.pending_time[k] = at
     ex.pending[k, Pending.SYMBOL.value] = c
     ex.pending[k, Pending.QTY.value] = ex.order_qty[c, s]
     ex.pending[k, Pending.PRICE.value] = price
@@ -584,7 +592,7 @@ def match(ex, c):
     """
     Matches symbol c's resting orders against its quote, in qubx.backtester.ome's order.
 
-      1. Stops the quote had already reached when placed fill first.
+      1. Stops the quote had already reached when placed fill first, at the time they were placed.
       2. Sell limits fill next, from the lowest price.
       3. Buy limits fill next, from the highest price.
       4. Other stops the quote reaches fill last, oldest first.
@@ -596,7 +604,7 @@ def match(ex, c):
     slots = ex.order_on.shape[1]
     for s in range(slots):
         if ex.order_on[c, s] == 1 and ex.order_crossed[c, s] == 1:
-            collect(ex, c, s, ex.order_fill_price[c, s], True)
+            collect(ex, c, s, ex.order_fill_price[c, s], True, ex.order_time[c, s])
     for side in range(2):
         while True:
             best = -1
@@ -617,7 +625,7 @@ def match(ex, c):
                     best = s
             if best < 0:
                 break
-            collect(ex, c, best, ex.order_price[c, best], False)
+            collect(ex, c, best, ex.order_price[c, best], False, -1)
     while True:
         best = -1
         for s in range(slots):
@@ -629,7 +637,7 @@ def match(ex, c):
         if best < 0:
             break
         qty = ex.order_qty[c, best]
-        collect(ex, c, best, ex.order_price[c, best] if ex.order_at_price[c, best] == 1 else (ask if qty > 0 else bid), True)  # fmt: skip
+        collect(ex, c, best, ex.order_price[c, best] if ex.order_at_price[c, best] == 1 else (ask if qty > 0 else bid), True, -1)  # fmt: skip
 
 
 @njit(cache=True)

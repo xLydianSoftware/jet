@@ -14,7 +14,8 @@ raises asking for the step; unchanged steps shared).
 | Step | Arguments | What |
 |---|---|---|
 | `at(*times, after=None, tz=None)` | Qubx schedule specs, e.g. `"@00:00:01"`, `"1h +2min"`, `"8h +1s"`, `"30 9 * * * 6"` | entry decisions at these times instead of each bar's last second. A time before a bar's first update reads the bar before; inside the bar needs `after="open"` (reads the bar's open; prices only) or `after="close"` (the bar's last second). `tz=` reads the times on a clock, e.g. `"America/New_York"` |
-| `entry_by(tactic, max_entries=None, rank_by=None, per=None, unique_legs=False)` | | how positions open; `max_entries` positions at once and `rank_by` (highest first) for the free places: built for `ladder` (and `pairs`); `stops` takes `max_entries` with `per="1d"`; `market` and `limit` raise on them |
+| `entry_by(tactic)` | | how positions open |
+| `rules(max_positions=None, rank_by=None, max_entries=None, per=None, only_flat=False, unique_legs=False)` | after `entry_by` | limits on the entries. `max_positions` positions at once and `rank_by` (highest first) for the free places: `ladder`, `pairs`. `max_entries` filled entries per `per` (UTC days for `"1d"`): `stops`, `market`. `only_flat=True`: a signal on a held symbol is dropped, 0 still closes: `market`. `unique_legs=True`: no row in two pairs, needed by `pairs`. A rule the tactic does not read raises |
 | `hedge(rows, ratio=1.0)` | `U["BTCUSDT"]` | each leg's dollars x ratio the other way on one row, opened and closed with it |
 | `hedge(rows, ratio=x, at="1h -1s")` | an expression x, times at a bar's last second | at each time the row goes to -x x the legs' dollars then; NaN leaves it |
 | `hedge(rows, ratio=x, at=..., per="equity")` | | the row goes to -x x the equity then (a beta hedge) |
@@ -29,7 +30,7 @@ raises asking for the step; unchanged steps shared).
 | `limit(target, price="close", code=None)` | `Stagger(...)` or a target | one limit order at each decision for the gap; what is left of the last is cancelled first |
 | `ladder(entry, size, first_below, adds=(), compound=False, raise_to_min=False)` | `entry` a condition; `size` a fraction of capital; `adds=[(level, multiple), ...]` | a first bid `first_below` under the close where `entry` holds, adds below the first fill; fills as maker when the bar's low reaches them. `raise_to_min=True`: a bid or add under the venue's minimum (minimum size, or minimum notional at its own price) is sent at the minimum, rounded up to the lot, instead of being refused. A level may be an expression, `adds=[(-0.0225 * mult, 0.98), ...]`: each ladder keeps the levels read at the decision that placed the first bid which filled; a NaN level places no add |
 | `stops(long=None, short=None, active=True, per_side=None, per=None, oco=False) * sizing` | levels as expressions | stop orders to enter, resting while `active` holds on a flat symbol, filling at the level |
-| `pairs(side, enter, leave, size=FixedLeverage(x), execution="future_spread")` | with `entry_by(..., unique_legs=True)` and `at(..., after="open")` | the two rows of one asset on two exchanges, long one and short the other, opened and closed together with the same quantity |
+| `pairs(side, enter, leave, size=FixedLeverage(x), execution="future_spread")` | with `rules(unique_legs=True)` and `at(..., after="open")` | the two rows of one asset on two exchanges, long one and short the other, opened and closed together with the same quantity |
 
 ## Sizings (the target is `side * sizing`; side may be a weight)
 
@@ -50,8 +51,10 @@ raises asking for the step; unchanged steps shared).
 | `take(price, part=1.0)` | a price, or per number of adds over `position.avg_price` | a resting order filled as maker when the bar reaches it |
 | `by_side(long=..., short=..., part=1.0)` | exits per side | e.g. `by_side(long=stop(...), short=stop(...))` |
 
-With `market`: per side one `stop` and one `take` in `by_side` (`position.open_price` -+ a number x one volatility
-expression), `after`, `when`, all closing the whole position. With `ladder`: `take`, `after(part=)`, `when`.
+With `market`: per side one `stop` and one `take`, in `by_side` (`position.open_price` -+ a number x one volatility
+expression, or `position.open_price` x a factor), or a price of the market data read at the entry's decision and kept
+while the position is held, one for both sides or in `by_side` (`stop(setup_low) | take(setup_target)`; NaN places no
+order, and with FixedRisk drops the signal); `after`, `when`, all closing the whole position. With `ladder`: `take`, `after(part=)`, `when`.
 `position.open_price`, `.avg_price`, `.qty`, `.age`, `.side` are the open position's values.
 
 ## Data: `load(...)`

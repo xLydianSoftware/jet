@@ -156,7 +156,8 @@ def update(ex, v, bars, state, rules, prices, c, k, u, on_fill):
                 int(f[Pending.TAG.value]),
                 int(f[Pending.LEVEL.value]),
             )
-            book(ex, v, c, qty, price, f[Pending.TAKER.value] == 1.0, int(f[Pending.ORDER.value]), tag, level, t)
+            at = ex.pending_time[j]
+            book(ex, v, c, qty, price, f[Pending.TAKER.value] == 1.0, int(f[Pending.ORDER.value]), tag, level, t if at < 0 else at)  # fmt: skip
             on_fill(ex, v, state, rules, c, qty, price, tag, level, t)
     ex.mark[c] = 0.5 * (ex.ask[c] + ex.bid[c])
 

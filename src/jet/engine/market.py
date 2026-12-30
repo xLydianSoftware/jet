@@ -16,7 +16,9 @@ At a decision:
      replaced an exit. An entry at the same decision replaces the close, as in step 1, and the age restarts there.
   3. Every symbol with a signal (+1 long, -1 short), and a volatility when a stop or take is measured in one, gets a
      target. The entry is the quote (the ask for a long). The stop and take are `stop_mult` and `take_mult` times
-     `vol` away from the entry.
+     `vol` away from the entry, the entry times `stop_factor` and `take_factor`, or the prices `stop_level` and
+     `take_level` read at this decision (Qubx's SignalRiskPositionTracker), rounded down to the tick; a NaN price places
+     no order.
   4. FixedRisk sizes the target as the capital at risk over the stop's distance: sign x min(equity x risk / |stop /
      entry - 1|, inf) / entry / split. InverseVolatility sizes the target as equity x risk / volatility x signal /
      split / close. FixedLeverage sizes it as signal x leverage x equity / entry / split; with `size_price` at the
@@ -36,6 +38,14 @@ the target, or with `band_edge` only to the band's edge on its side. A target un
 
 Steps 3 to 5 run only at decisions where entries act (all of them, unless the chain has `at(...)`). With `hold`, a
 signal on the side already held sets no target in step 3, unless an Exit of step 1 held at this decision.
+
+The chain's rules(...), read in step 3 after the exits of steps 1 and 2:
+
+  1. `only_flat`: a signal (other than 0) on a symbol holding a position is dropped, and never replaces an exit.
+  2. `max_entries` per `entries_period`: a signal that opens a position (on a flat symbol, or the other side of the
+     one held) is dropped once the period's entries are used, counting those filled in the period and those this
+     decision has already sent, in the symbols' order. An entry counts at its fill. A signal of the other side that
+     would replace an exit takes its entry there, or the exit closes.
 
 `split` is the number of symbols in the universe when the sizer divides by it, else 1. A symbol closed in steps 1 or 2
 can open again on a signal of the same decision.
@@ -93,6 +103,12 @@ class MarketRules(structref.StructRefProxy):
         "take_mult",  # - take distance from entry in units of vol, for long and short (0: no take)
         "stop_factor",  # - stop at entry x this factor, rounded down to the tick, for long and short (NaN: none)
         "take_factor",  # - take at entry x this factor, rounded down to the tick, for long and short (NaN: none)
+        "stop_by_level",  # - 1 where the side's stop is a price of the market data, `stop_level`, for long and short
+        "take_by_level",  # - 1 where the side's take is a price of the market data, `take_level`, for long and short
+        # - the stop's price read at each bar's decision, rounded down to the tick, shape (2, bars, symbols); empty when
+        # - no side has one
+        "stop_level",
+        "take_level",  # - as stop_level, for the take
         "time_after",  # - position age (ns) at which each TimeExit closes the position
         "time_part",  # - fraction of the position each TimeExit closes (always 1.0: Market refuses part=)
         "time_side",  # - 1 where a TimeExit applies to the side (long, short), shape (blocks, 2)
@@ -117,13 +133,16 @@ class MarketRules(structref.StructRefProxy):
         "hedge_x",  # - the ratio read at each bar's decision, shape (bars,); empty: the fixed hedge_ratio per leg
         "hedge_on",  # - 1 for the bars whose decision trades the hedge row, shape (bars,); empty: every decision
         "hedge_per",  # - what a ratio read per bar multiplies: 0 the legs' dollars, 1 the equity
+        "only_flat",  # - 1: a signal on a symbol holding a position is dropped, whichever side
+        "max_entries",  # - entries of the whole strategy allowed in an entries period (-1: no limit)
+        "entries_period",  # - length (ns) of that period
         "universe",  # - 1 where the symbol is in the universe, shape (bars, symbols)
         "bar_ns",  # - bar length (ns)
     )
 
     def __new__(cls, **fields):
         values = cls.defaults() | fields
-        ints = ("sizing", "divide", "scale", "hold", "size_price", "size_capital", "band_edge", "hedge_row", "hedge_per", "bar_ns")
+        ints = ("sizing", "divide", "scale", "hold", "size_price", "size_capital", "band_edge", "hedge_row", "hedge_per", "only_flat", "max_entries", "entries_period", "bar_ns")  # fmt: skip
         for name in ints:
             values[name] = int(values[name])
         for name in ("risk", "max_leverage", "band", "hedge_ratio"):
@@ -132,12 +151,15 @@ class MarketRules(structref.StructRefProxy):
 
     @staticmethod
     def defaults() -> dict:
-        # - no cap, no scaling by the signal, no position-price exits, no holding, no hedge
+        # - no cap, no scaling by the signal, no position-price exits, no holding, no hedge, no stop or take at a price of
+        # - the market data, no rules on the entries
         return dict(
             max_leverage=0.0, scale=0, pos_x=np.zeros((0, 0, 0)), pos_op=np.zeros(0, dtype=np.int64), pos_factor=np.zeros(0),
             pos_block=np.zeros(0, dtype=np.int64), pos_side=np.zeros((0, 2), dtype=np.int64), hold=0, size_price=0,
             size_capital=0, band=0.0, band_edge=0, band_vol=np.zeros((0, 0)), hedge_row=-1, hedge_ratio=0.0,
             hedge_x=np.zeros(0), hedge_on=np.zeros(0, dtype=np.int64), hedge_per=0,
+            stop_by_level=np.zeros(2, dtype=np.int64), take_by_level=np.zeros(2, dtype=np.int64),
+            stop_level=np.zeros((0, 0, 0)), take_level=np.zeros((0, 0, 0)), only_flat=0, max_entries=-1, entries_period=-1,
         )  # fmt: skip
 
 
@@ -166,6 +188,8 @@ class Trackers(structref.StructRefProxy):
         "hedge_qty",  # - signed quantity of the hedge row held against each symbol's position
         # - time (ns) of the entry that last replaced an exit: the position's age restarts there (lowest int64: none)
         "restart",
+        # - (3,): entries filled in the entries period entries[1], and entries the current decision has taken so far
+        "entries",
     )
 
     @classmethod
@@ -177,6 +201,7 @@ class Trackers(structref.StructRefProxy):
             blocked_until=np.full((n, 2), np.iinfo(np.int64).min), time_done=np.zeros((n, n_time), dtype=np.int64),
             act=np.zeros(n, dtype=np.int64), act_target=np.zeros(n), replaced=np.zeros(n, dtype=np.int64),
             open_px=np.full(n, np.nan), hedge_qty=np.zeros(n), restart=np.full(n, np.iinfo(np.int64).min),
+            entries=np.array([0, np.iinfo(np.int64).min, 0], dtype=np.int64),
         )  # fmt: skip
         return structref.StructRefProxy.__new__(cls, *(values[f] for f in cls.FIELDS))
 
@@ -314,12 +339,38 @@ def exits(ex, v, tr, r, k, t, enter):
 @njit(cache=True)
 def close_or_replace(ex, v, tr, r, k, c, t, enter):
     # - a new entry of the symbol at this decision replaces the exit: one order to its target, as a strategy setting one
-    # - target per symbol in Qubx; an entry its side's block stops leaves the exit to close
+    # - target per symbol in Qubx; an entry its side's block stops leaves the exit to close. With only_flat the signal of
+    # - a symbol holding a position is dropped, and the exit closes; a signal of the other side takes one of the
+    # - period's entries, and the exit closes when none is left
     s = r.signal[k, c] if enter else np.nan
-    if np.isnan(s) or s == 0 or tr.blocked_until[c, 0 if s > 0 else 1] >= t:
+    if np.isnan(s) or s == 0 or tr.blocked_until[c, 0 if s > 0 else 1] >= t or r.only_flat == 1:
+        close(ex, v, tr, r, c, t)
+    elif held_side(ex, v, c) != (0 if s > 0 else 1) and not take_entry(tr, r, t):
         close(ex, v, tr, r, c, t)
     else:
         tr.replaced[c] = 1
+
+
+@njit(cache=True)
+def take_entry(tr, r, t):
+    # - an entry of the current decision, while the period has entries left: filled ones (counted at the fill) and those
+    # - this decision has taken already
+    if r.max_entries < 0:
+        return True
+    used = tr.entries[0] if tr.entries[1] == t // r.entries_period else 0
+    if used + tr.entries[2] >= r.max_entries:
+        return False
+    tr.entries[2] += 1
+    return True
+
+
+@njit(cache=True)
+def count_entry(tr, r, t):
+    p = t // r.entries_period
+    if tr.entries[1] != p:
+        tr.entries[1] = p
+        tr.entries[0] = 0
+    tr.entries[0] += 1
 
 
 @njit(cache=True)
@@ -327,6 +378,7 @@ def decide(ex, v, tr, r, k, t, enter):
     set_quotes(ex, v)
     tr.replaced[:] = 0
     tr.act[:] = 0
+    tr.entries[2] = 0
     before = equity(ex) if r.size_capital == 1 else np.nan
     if r.exit_when.shape[0] > 0 or r.pos_x.shape[0] > 0 or len(r.time_after) > 0:
         exits(ex, v, tr, r, k, t, enter)
@@ -367,18 +419,25 @@ def entries(ex, v, tr, r, k, t, before):
             continue
         side = 0 if s > 0 else 1
         held = held_side(ex, v, c)
+        if r.only_flat == 1 and held >= 0:
+            continue
         if r.hold == 1 and held == side and tr.replaced[c] == 0:
+            continue
+        if tr.blocked_until[c, side] >= t:
+            continue
+        # - an entry (flat, or the other side held) while the period has entries left; one replacing an exit has taken
+        # - its entry in close_or_replace
+        if held != side and tr.replaced[c] == 0 and not take_entry(tr, r, t):
             continue
         m_stop, m_take = r.stop_mult[side], r.take_mult[side]
         f_stop, f_take = r.stop_factor[side], r.take_factor[side]
+        at_stop, at_take = r.stop_by_level[side] == 1, r.take_by_level[side] == 1
         # - a stop or take measured in the volatility: Qubx's AtrRiskTracker drops a signal without one. One at a
-        # - factor of the entry (StopTakePositionTracker) reads no volatility.
-        stops = (r.sizing == 0 and np.isnan(f_stop)) or m_stop > 0 or m_take > 0
+        # - factor of the entry (StopTakePositionTracker) or at a price (SignalRiskPositionTracker) reads no volatility.
+        stops = (r.sizing == 0 and np.isnan(f_stop) and not at_stop) or m_stop > 0 or m_take > 0
         # - `vol` is empty when no stop or take reads it
         a = r.vol[k, c] if stops else np.nan
         if stops and not (np.isfinite(a) and a > 0):
-            continue
-        if tr.blocked_until[c, side] >= t:
             continue
         entry = ex.ask[c] if s > 0 else ex.bid[c]
         # - the price the size is computed at
@@ -387,11 +446,16 @@ def entries(ex, v, tr, r, k, t, before):
         if not np.isnan(f_stop):
             # - StopTakePositionTracker: entry x (1 -+ stop_risk), rounded down to the tick on both sides
             stop = on_grid(entry * f_stop, v.tick_scale[c], False)
+        elif at_stop:
+            # - SignalRiskPositionTracker: the signal's stop, rounded down to the tick; NaN for none
+            stop = on_grid(r.stop_level[side, k, c], v.tick_scale[c], False)
         elif r.sizing == 0 or m_stop > 0:
             stop = entry - m_stop * a if side == 0 else entry + m_stop * a
         take = np.nan
         if not np.isnan(f_take):
             take = on_grid(entry * f_take, v.tick_scale[c], False)
+        elif at_take:
+            take = on_grid(r.take_level[side, k, c], v.tick_scale[c], False)
         elif m_take > 0:
             take = entry + m_take * a if side == 0 else entry - m_take * a
         if r.sizing == 2:
@@ -451,8 +515,13 @@ def entries(ex, v, tr, r, k, t, before):
         if abs(to_trade) < least_size(ex, v, c, to_trade):
             ex.counts[Rare.UNDER_MINIMUM_BEFORE_TRADE.value] += 1
             continue
+        before = held_side(ex, v, c)
         place(ex, v, c, OrderKind.MARKET, to_trade, 0.0, Tag.ENTRY.value, 0, False, t)
         if ex.filled_now[0] == 1:
+            after = held_side(ex, v, c)
+            # - an entry counts at its fill, before a take filled as it is placed closes the position
+            if r.max_entries >= 0 and after >= 0 and after != before:
+                count_entry(tr, r, t)
             tracker_fill(ex, v, tr, r, c, Tag.ENTRY.value, 0, t)
 
 

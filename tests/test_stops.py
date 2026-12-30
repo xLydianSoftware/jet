@@ -15,7 +15,7 @@ from panel import Panel
 from qubx.core.basics import DataType, Deal, Instrument
 from qubx.core.interfaces import IStrategy, IStrategyContext, IStrategyInitializer
 
-from jet import Array, Chain, FixedLeverage, FixedRisk, after, costs, entry_by, exchanges, exit_by, stop, stops
+from jet import Array, Chain, FixedLeverage, FixedRisk, after, costs, entry_by, exchanges, exit_by, rules, stop, stops
 from jet.lengths import Length
 
 U = exchanges.perps("BINANCE.UM")
@@ -151,8 +151,8 @@ class TestOneEntryADay:
     panel = TestStops.panel
 
     def test_fills_equal_to_qubx(self) -> None:
-        chain = TestStops().jet_strategy()
-        chain = chain.replace(entry_by=entry_by(chain.stops, max_entries=1, per="1d"))
+        c = TestStops().jet_strategy()
+        chain = c.steps[0] >> c.entry_by >> rules(max_entries=1, per="1d") >> c.exit_by >> c.costs
         qubx = self.panel.qubx(OneEntryADay(), accurate_stop_orders_execution=True)
         jet = self.panel.jet(chain)
         assert len(qubx) >= 4

@@ -14,7 +14,8 @@ class Step:
 
       1. `called`: the name a chain is written with, e.g. "top".
       2. `stage`: where the step stands. Stages never go back along a chain, and each holds one step: the venue (0),
-         the universe (1), the entry decisions' times (2), the entry (3), the hedge (4), the exits (5), the costs (6).
+         the universe (1), the entry decisions' times (2), the entry (3), the rules on the entries (4), the hedge (5), the
+         exits (6), the costs (7).
 
     Only the entry is needed. The other steps are optional.
     """
@@ -22,7 +23,7 @@ class Step:
     called: ClassVar[str]
     stage: ClassVar[int]
 
-    VENUE, UNIVERSE, AT, ENTRY, HEDGE, EXIT, COSTS = range(7)  # - the stages, in a chain's order
+    VENUE, UNIVERSE, AT, ENTRY, RULES, HEDGE, EXIT, COSTS = range(8)  # - the stages, in a chain's order
 
     def __rshift__(self, other: "Step") -> "Chain":
         from jet.chain import Chain

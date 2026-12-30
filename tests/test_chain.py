@@ -21,7 +21,7 @@ class TestChainGivesItsSlots:
     def test_ladder(self) -> None:
         case = test_ladder.TestLadder()
         chain = case.jet_strategy()
-        written = Slots(execution=chain.ladder, risk=chain.exits, max_entries=1, costs=chain.costs.costs)
+        written = Slots(execution=chain.ladder, risk=chain.exits, rules=chain.rules, costs=chain.costs.costs)
         self.same_fills(case.panel, chain, written)
 
     def test_market(self) -> None:

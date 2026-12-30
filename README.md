@@ -251,18 +251,27 @@ As a Qubx strategy reads them at its decisions, periods in bars as Qubx takes th
 
 | Written | What it does |
 |---|---|
-| `ladder(entry, size, ...)` | a resting first bid under the close, then adds below the first fill; with `max_entries=n` and `rank_by=`; sized on the starting capital, or on the equity with `compound=True`; `raise_to_min=True` sends a buy under the venue's minimum at the minimum instead of being refused; an add's level in `adds=[(level, size), ...]` may be an expression, each ladder keeping the levels of the decision that placed its first bid |
+| `ladder(entry, size, ...)` | a resting first bid under the close, then adds below the first fill; with `rules(max_positions=n, rank_by=...)`; sized on the starting capital, or on the equity with `compound=True`; `raise_to_min=True` sends a buy under the venue's minimum at the minimum instead of being refused; an add's level in `adds=[(level, size), ...]` may be an expression, each ladder keeping the levels of the decision that placed its first bid |
 | `market(side * FixedRisk(...))`, `market(side * InverseVolatility(...))` | Qubx's FixedRiskSizer and InverseVolatilitySizer; per symbol: divided by the universe's size at the decision; FixedRisk reads only the side's sign, times \|side\| with `scale_by_signal=True` (Qubx's argument) |
 | `market(side * FixedLeverage(...))` | Qubx's FixedLeverageSizer; `hold_qty=True` keeps a held side's quantity |
 | `market(target, band=, to_edge=)` | a target within the band of the position is not traded |
 | `limit(Stagger(...))`, `limit(target)` | one limit order at each decision for the gap between the target and the position |
 | `stops(long=, short=, active=, per_side=, per=, oco=) * FixedLeverage(...)` | stop orders, filling at the level |
-| `pairs(side=, enter=, leave=, size=FixedLeverage(...), execution="future_spread")` | two legs on two exchanges, with `entry_by(..., unique_legs=True)`; the second leg filled at the first plus the spread of the minutes after the decision |
+| `pairs(side=, enter=, leave=, size=FixedLeverage(...), execution="future_spread")` | two legs on two exchanges, with `rules(unique_legs=True)`; the second leg filled at the first plus the spread of the minutes after the decision |
 | `hedge(row, ratio)` | after `entry_by`: the row holds -ratio x the legs' dollars |
 | `hedge(row, ratio=x, at="1h -1s")` | a ratio expression: at each time of `at` the row goes to -x x the legs' dollars then |
 | `hedge(row, ratio=x, at=..., per="equity")` | the row goes to -x x the equity then |
 
-`entry_by(..., max_entries=n, per="1d")`: at most n entries a day.
+### Rules on the entries: `rules(...)` after `entry_by(...)`
+
+| Written | What it does |
+|---|---|
+| `rules(max_positions=n, rank_by=x)` | ladder, pairs: at most n symbols held at once, the highest `x` first into the free places |
+| `rules(max_entries=n, per="1d")` | stops, market: at most n filled entries a UTC day |
+| `rules(only_flat=True)` | market: a signal on a symbol holding a position is dropped, whichever side |
+| `rules(unique_legs=True)` | pairs: no row in two pairs |
+
+A rule the tactic does not read raises an error naming both.
 
 ### Exits: joined with `|` in `exit_by(...)`
 
@@ -271,8 +280,10 @@ As a Qubx strategy reads them at its decisions, periods in bars as Qubx takes th
 - `ladder`: `take` (a price per number of adds over `position.avg_price`: times numbers, or times multiples that vary
   by bar and symbol or read `position.age`, placed again at each decision; or a price of the market data placed again
   at each decision), `after` (with `part=`), `when`.
-- `market`: per side one `stop` and one `take` in `by_side` (`position.open_price` -+ a number times one volatility
-  expression), `after`, `when`, all closing the whole position.
+- `market`: per side one `stop` and one `take`: in `by_side`, `position.open_price` -+ a number times one volatility
+  expression or `position.open_price` times a factor; or a price of the market data, e.g. `stop(setup_low)`, one for
+  both sides or in `by_side`, read at the entry's decision (Qubx's SignalRiskPositionTracker); `after`, `when`, all
+  closing the whole position.
 - `limit`: none yet.
 - Anything else raises an error naming it.
 

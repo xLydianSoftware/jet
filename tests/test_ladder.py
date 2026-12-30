@@ -21,7 +21,7 @@ from panel import Panel
 from qubx.core.basics import DataType, Deal, Instrument, Order
 from qubx.core.interfaces import IStrategy, IStrategyContext, IStrategyInitializer
 
-from jet import Array, Chain, after, costs, entry_by, exit_by, iff, ladder, position, take, exchanges
+from jet import Array, Chain, after, costs, entry_by, exit_by, iff, ladder, position, rules, take, exchanges
 from jet.lengths import Length
 
 U = exchanges.perps("BINANCE.UM")  # - the rows the tests read: Binance USD-M perpetuals
@@ -314,7 +314,8 @@ class TestLadder:
             entry[p.symbols.index(s), np.searchsorted(grid, t) - 1] = True
         dip = Array(entry, "entry")
         return (
-            entry_by(ladder(dip, size=0.1, first_below=0.002, adds=[(-0.004, 1.0), (-0.008, 2.0)], raise_to_min=raise_to_min), max_entries=1)
+            entry_by(ladder(dip, size=0.1, first_below=0.002, adds=[(-0.004, 1.0), (-0.008, 2.0)], raise_to_min=raise_to_min))
+            >> rules(max_positions=1)
             >> exit_by(take([position.avg_price * x for x in (1.006, 1.008, 1.010)]) | after("40min", part=0.5) | after("90min"))
             >> costs(U.fees(maker=p.maker, taker=p.taker))
         )  # fmt: skip
@@ -418,7 +419,8 @@ class TestLadderTakeByAge(TestLadder):
         bought = np.cumsum([1.0, *q.sizes])
         margins = [m - (q.coef * float(b / bought[-1])) * var * hours for m, b in zip(q.margins, bought)]
         return (
-            entry_by(ladder(Array(self.entries_array(), "entry"), size=0.1, first_below=0.002, adds=[(-0.004, 1.0), (-0.008, 2.0)]), max_entries=1)
+            entry_by(ladder(Array(self.entries_array(), "entry"), size=0.1, first_below=0.002, adds=[(-0.004, 1.0), (-0.008, 2.0)]))
+            >> rules(max_positions=1)
             >> exit_by(take([position.avg_price * (1 + iff(m > 0, m, 0)) for m in margins]) | after("40min", part=0.5) | after("90min"))
             >> costs(U.fees(maker=p.maker, taker=p.taker))
         )  # fmt: skip

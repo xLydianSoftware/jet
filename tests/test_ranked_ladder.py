@@ -19,7 +19,7 @@ from panel import Panel
 from qubx.core.basics import DataType, Deal, Instrument, Order
 from qubx.core.interfaces import IStrategy, IStrategyContext, IStrategyInitializer
 
-from jet import Array, Chain, after, costs, entry_by, exchanges, exit_by, ladder, take, when
+from jet import Array, Chain, after, costs, entry_by, exchanges, exit_by, ladder, rules, take, when
 from jet.lengths import Length
 
 U = exchanges.perps("BINANCE.UM")  # - the rows the tests read: Binance USD-M perpetuals
@@ -157,7 +157,8 @@ class TestRankedLadder:
             sell[p.symbols.index(s), np.searchsorted(grid, t) - 1] = True
         tactic = ladder(Array(entry, "entry"), size=0.4, first_below=Array(below, "below"), compound=True)
         return (
-            entry_by(tactic, max_entries=2, rank_by=Array(rank, "rank"))
+            entry_by(tactic)
+            >> rules(max_positions=2, rank_by=Array(rank, "rank"))
             >> exit_by(when(Array(sell, "sell")) | take(close * 1.003) | after("45min"))
             >> costs(U.fees(maker=p.maker, taker=p.taker))
         )

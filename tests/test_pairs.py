@@ -5,7 +5,7 @@ fills them (execution="future_spread").
 
 import numpy as np
 
-from jet import Array, FixedLeverage, MarketData, SimulationSettings, Simulator, at, costs, entry_by, exchanges, iff, pairs
+from jet import Array, FixedLeverage, MarketData, SimulationSettings, Simulator, at, costs, entry_by, exchanges, iff, pairs, rules
 
 B = exchanges.perps("BINANCE.UM", quoted="USDT")
 H = exchanges.perps("HYPERLIQUID.F", quoted="USDC")
@@ -31,7 +31,7 @@ def run_pairs(enter_at: list[int], leave_at: int, data: MarketData | None = None
     enter, leave = np.zeros(data.bars), np.zeros(data.bars)
     enter[enter_at], leave[leave_at] = 1.0, 1.0
     trade = pairs(side=iff(B, 1.0, -1.0), enter=Array(enter, "enter") == 1, leave=Array(leave, "leave") == 1, size=FixedLeverage(0.125))  # fmt: skip
-    chain = U >> at("1h +2min", after="open") >> entry_by(trade, max_entries=10, rank_by=Array(np.ones(data.bars), "one"), unique_legs=True) >> costs(B.fees(maker=0.0002, taker=0.0005) + H.fees(maker=0.0002, taker=0.0005))  # fmt: skip
+    chain = U >> at("1h +2min", after="open") >> entry_by(trade) >> rules(max_positions=10, rank_by=Array(np.ones(data.bars), "one"), unique_legs=True) >> costs(B.fees(maker=0.0002, taker=0.0005) + H.fees(maker=0.0002, taker=0.0005))  # fmt: skip
     settings = SimulationSettings(instruments=tuple(data.symbols), capital={"BINANCE.UM": 10_000.0, "HYPERLIQUID.F": 10_000.0})  # fmt: skip
     return data, Simulator(data, settings).run(chain)
 

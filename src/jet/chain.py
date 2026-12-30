@@ -105,30 +105,108 @@ class At(Step):
 class EntryBy(Step):
     """
     How positions are opened: an execution tactic, holding its own signal and sizing. Written
-    `entry_by(market(cross * FixedRisk(0.01)))` or `entry_by(ladder(dip, size=0.004, ...), max_entries=4)`.
-
-    With `rank_by`, when more symbols may enter than there are free places, those of the highest rank enter first.
+    `entry_by(market(cross * FixedRisk(0.01)))` or `entry_by(ladder(dip, size=0.004, ...))`. The limits on the
+    entries are the next step, rules(...).
     """
 
-    tactic: Tactic  # - ladder(...), market(...), limit(...) or stops(...)
-    # - most symbols held at once (None for no limit); with `per`, most entries in each period (stops so far)
-    max_entries: int | None = None
-    rank_by: Any = None  # - order in which symbols take the free places, highest first, e.g. atr / close
-    per: Any = None  # - with max_entries, the period entries are counted in, e.g. "1d" (None: positions at once)
-    unique_legs: bool = False  # - pairs(...): no row in two pairs (canvas E36)
+    tactic: Tactic  # - ladder(...), market(...), limit(...), stops(...) or pairs(...)
 
     called = "entry_by"
     stage = Step.ENTRY
 
+    MOVED = ("max_entries", "per", "rank_by", "unique_legs")  # - arguments that moved to rules(...)
+
     def __post_init__(self) -> None:
         if not isinstance(self.tactic, Tactic):
             raise TypeError(f"entry_by reads ladder(...), market(...) or limit(...), not {type(self.tactic).__name__}")  # fmt: skip
+
+    @classmethod
+    def of(cls, tactic: Tactic, **moved: Any) -> "EntryBy":
+        """
+        The step as a chain writes it, `entry_by(tactic)`. The limits it used to take raise an error giving their
+        spelling in rules(...).
+        """
+        if moved:
+            raise TypeError(cls.moved(tactic, moved))
+        return cls(tactic)
+
+    @classmethod
+    def moved(cls, tactic: Any, given: dict[str, Any]) -> str:
+        """
+        The error for entry_by's old limits: the same limits written in rules(...).
+        """
+        unknown = [name for name in given if name not in cls.MOVED]
+        if unknown:
+            return f"entry_by() got an unexpected keyword argument {unknown[0]!r}"
+        per = given.get("per")
+        new = {}
+        if "max_entries" in given:
+            new["max_positions" if per is None else "max_entries"] = repr(given["max_entries"])
+        if per is not None:
+            new["per"] = repr(per)
+        if "rank_by" in given:
+            new["rank_by"] = "..."
+        if "unique_legs" in given:
+            new["unique_legs"] = repr(given["unique_legs"])
+        old = ", ".join(f"{k}=" for k in given)
+        called = getattr(tactic, "called", "...")
+        written = ", ".join(f"{k}={v}" for k, v in new.items())
+        return f"entry_by(..., {old}): the limits on entries are a step of their own now, entry_by({called}(...)) >> rules({written})"  # fmt: skip
+
+
+@dataclass(eq=False)
+class Rules(Step):
+    """
+    Rules on the entries of the tactic before it. Written `entry_by(ladder(...)) >> rules(max_positions=4)` or
+    `entry_by(market(...)) >> rules(only_flat=True, max_entries=2, per="1d")`.
+
+      1. `max_positions`: the most symbols held at once (ladder, pairs). With `rank_by`, when more symbols may enter
+         than there are free places, those of the highest rank enter first.
+      2. `max_entries` with `per`: the most entries of the strategy in each period, periods counted from midnight UTC
+         (stops, market). Only filled entries count. With market an entry is a fill that leaves the symbol on a side it
+         did not hold before (from flat, or the other side).
+      3. `only_flat`: a signal on a symbol holding a position is dropped, whichever side (market). A signal of 0 still
+         closes, and the exits act as before.
+      4. `unique_legs`: no row in two pairs (pairs; only True is built).
+
+    A tactic that does not read a rule raises an error naming both.
+    """
+
+    max_positions: int | None = None  # - most symbols held at once (None: no limit)
+    max_entries: int | None = None  # - most entries in each period `per` (None: no limit)
+    per: Any = None  # - the period max_entries counts entries in, e.g. "1d"
+    rank_by: Any = None  # - order in which symbols take the free places, highest first, e.g. atr / close
+    only_flat: bool = False  # - True: a signal on a symbol holding a position is dropped
+    unique_legs: bool = False  # - pairs(...): no row in two pairs (canvas E36)
+
+    called = "rules"
+    stage = Step.RULES
+
+    def __post_init__(self) -> None:
         self.per = Length.of(self.per)
+        if self.max_entries is not None and self.per is None:
+            raise ValueError("rules(max_entries=n) counts entries per period: give per=, e.g. per=\"1d\" (positions held at once are max_positions=n)")  # fmt: skip
         if self.per is not None and self.max_entries is None:
-            raise ValueError("entry_by(..., per=...) counts max_entries per period: give max_entries= too")
+            raise ValueError("rules(per=...) is the period max_entries counts entries in: give max_entries= too")
         if self.rank_by is not None:
             self.rank_by = Expr.wrap(self.rank_by)
-            PositionValue.refuse(self.rank_by, "entry_by(rank_by=...)")
+            PositionValue.refuse(self.rank_by, "rules(rank_by=...)")
+
+    def given(self) -> list[str]:
+        """
+        The names of the rules set, in the order of the fields.
+        """
+        # - by identity: rank_by is an expression, whose == builds a comparison
+        return [f.name for f in dataclasses.fields(self) if getattr(self, f.name) is not None and getattr(self, f.name) is not False]  # fmt: skip
+
+    def check(self, tactic: Tactic) -> None:
+        """
+        Raises an error naming the rules set that `tactic` does not read.
+        """
+        missing = [name for name in self.given() if name not in tactic.ruled]
+        if missing:
+            reads = ", ".join(tactic.ruled) or "no rules"
+            raise NotImplementedError(f"rules({', '.join(f'{n}=' for n in missing)}) with {tactic.called}(...) is not built: {tactic.called} reads {reads}")  # fmt: skip
 
 
 @dataclass(eq=False)
@@ -241,6 +319,8 @@ class Chain:
         match step:
             case Top():
                 step = self._on_venue(step)
+            case Rules():
+                step.check(next(s.tactic for s in self.steps if isinstance(s, EntryBy)))
         return Chain(self.steps + (step,))
 
     def replace(self, **changes: Any) -> "Chain":
@@ -311,10 +391,7 @@ class Chain:
             at=steps.get("at"),
             execution=steps["entry_by"].tactic,
             risk=steps["exit_by"].exits if "exit_by" in steps else None,
-            max_entries=steps["entry_by"].max_entries,
-            rank_by=steps["entry_by"].rank_by,
-            per=steps["entry_by"].per,
-            unique_legs=steps["entry_by"].unique_legs,
+            rules=steps.get("rules"),
             costs=steps["costs"].costs if "costs" in steps else None,
             hedge=steps.get("hedge"),
         )
@@ -340,7 +417,7 @@ class Chain:
 
 
 # - the names a chain is written with
-perps, top, at, entry_by, hedge, exit_by, costs = Perps, Top, At.of, EntryBy, Hedge, ExitBy, CostsStep
+perps, top, at, entry_by, rules, hedge, exit_by, costs = Perps, Top, At.of, EntryBy.of, Rules, Hedge, ExitBy, CostsStep
 ladder, market, limit, stops, pairs = Ladder, Market, Limit, Stops, Pairs
 take, stop, after, when, by_side = Take, Stop, TimeExit, Exit, BySide
 funding = Funding

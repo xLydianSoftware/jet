@@ -31,6 +31,7 @@ load(universe=..., timeframe=..., ...)          MarketData: bars, fields, fundin
 expressions on fields and indicators            signal per symbol and bar: +1 / -1, a weight, 0 closes, NaN = none
 universe >> at(...)                             when decisions happen (default: each bar's last second)
 >> entry_by(tactic(signal * sizing))            orders: market, limit, ladder, stops, pairs
+>> rules(...)                                   limits on the entries (optional)
 >> exit_by(take | stop | after | when)          closes
 >> costs(U.fees(...) + funding())               fees, funding
 simulate(data, chain, start=, capital=)         Result: fills, equity, Qubx's tearsheet
@@ -100,12 +101,15 @@ lookback, and at least one bar past the last one: the data's last bar has no dec
 | each day at 00:01, on the last closes | `>> at("@00:00:01")` (before the bar's first update) |
 | every hour at :02 on the hour's open price | `>> at("1h +2min", after="open")` (prices only: no ranks or windows over prices) |
 | market orders | `market(...)`; limit at the target: `limit(target)`; dip bids: `ladder(...)`; breakouts: `stops(...)` |
-| at most 10 positions, best first | `ladder`: `entry_by(..., max_entries=10, rank_by=score)` (highest first: lowest RSI is `rank_by=-rsi`). `market` / `limit` raise on them: limit the entries in the signal, `iff(cond & (iff(cond, score).rank(across="symbols", desc=True) <= 10), 1)` (it does not count positions already open) |
+| at most 10 positions, best first | `ladder`, `pairs`: `entry_by(...) >> rules(max_positions=10, rank_by=score)` (highest first: lowest RSI is `rank_by=-rsi`). `market` / `limit` raise on them: limit the entries in the signal, `iff(cond & (iff(cond, score).rank(across="symbols", desc=True) <= 10), 1)` (it does not count positions already open) |
+| at most 2 trades a day | `market`, `stops`: `>> rules(max_entries=2, per="1d")` (UTC days, filled entries only) |
+| no adding to or reversing a position | `market`: `>> rules(only_flat=True)` (a signal on a held symbol is dropped; 0 still closes) |
 | hedge every position with BTC | `>> hedge(U["BTCUSDT"], ratio=1.0)` after `entry_by` |
 
 **6. Exits**, joined with `|` in `exit_by(...)`: `after("3d")`, `when(cond)`, and per side
 `by_side(long=stop(position.open_price - 0.03 * close), short=stop(position.open_price + 0.03 * close))`;
-`take(...)` for profit targets. **7. Costs**: `costs(U.fees(maker=0.0002, taker=0.0005) + funding())`.
+`take(...)` for profit targets. With `market`, a stop or take may be a price of the market data read at the entry's
+decision, one for both sides: `stop(setup_low) | take(setup_target)`. **7. Costs**: `costs(U.fees(maker=0.0002, taker=0.0005) + funding())`.
 
 ## Worked examples (both run)
 
@@ -170,4 +174,6 @@ print(run); w(data)          # - check a value: bars x symbols, NaN outside the 
 | A variant of a chain (another size, another top) | `variant = baseline.replace(size=0.005)`: a step's or the tactic's name replaces it (`replace(top=top(...))`), any other name is an argument of the one step or tactic that has it; the steps not changed are shared |
 | `simulate(..., stop=...)` | ends the decisions only: positions open then stay open (marked at each close) and the run's report goes on to the data's end. For a period ending there, load data ending there (`load(..., stop=...)`; its stop is exclusive) |
 | A model trained on every hour, decided once a day | the label only on the bars the decisions read: `label.between_time("23:00", "23:00")` for `at("@00:00:01")` on 1h bars (24 times fewer rows; `fit` in `expressions.md`) |
+| `entry_by(..., max_entries=...)` raises a TypeError | the limits moved to their own step: `entry_by(tactic) >> rules(max_positions=n)` (positions at once) or `rules(max_entries=n, per="1d")` (entries a day), `rules(unique_legs=True)` for pairs; the error gives the spelling |
+| `rules(...) with <tactic>(...) is not built` | that tactic does not read the rule (only_flat: market only; max_positions: ladder, pairs); limit the entries in the signal |
 | A spelling not in the README | ask before inventing one; jet's names are agreed with its owner |

@@ -41,11 +41,13 @@ class Tactic(ABC):
       5. `module` is the tactic's numba module (jet.engine.ladder, ...) and `state(rules, n)` its empty state for n
          symbols.
       6. `hedges`: whether the tactic trades a chain's hedge(...).
+      7. `ruled`: the names of the chain's rules(...) the tactic reads; a rule set that it does not read raises an error.
     """
 
     module: ModuleType  # - numba module with on_join, on_leave, on_fill, decide and the Tag of the tactic's orders
     called: ClassVar[str]
     hedges: ClassVar[bool] = False
+    ruled: ClassVar[tuple[str, ...]] = ()
 
     @abstractmethod
     def expressions(self) -> list[Expr]: ...
@@ -74,8 +76,8 @@ class Ladder(Tactic):
          levels from the decision that placed the first bid which filled, and keeps them while it is open. A level
          that is NaN then places no add on that ladder.
       3. A bid is placed only on a symbol with no position, while fewer than the position limit are open. Bids that
-         could fill on the same bar fill in the symbols' order until the limit is reached. The rest are dropped. With
-         entry_by's `rank_by`, bids are placed only for the free places, highest rank first.
+         could fill on the same bar fill in the symbols' order until the limit (rules(max_positions=...)) is reached. The
+         rest are dropped. With rules' `rank_by`, bids are placed only for the free places, highest rank first.
       4. The first bid and the adds fill as maker when the bar's low reaches them. Several adds can fill on one bar.
       5. After a risk block closes part of the position, the adds still to come shrink by the same fraction.
       6. With `raise_to_min`, a first bid or an add whose size on the lot is under the venue's minimum (the largest of
@@ -101,6 +103,7 @@ class Ladder(Tactic):
 
     module = ladder
     called = "ladder"
+    ruled = ("max_positions", "rank_by")
     # - (take block, its TakeCode, the module with its generated decide), set when a take's multiples vary
     take_code: Any = field(default=None, init=False, repr=False)
 
@@ -129,8 +132,6 @@ class Ladder(Tactic):
 
     def rules(self, sim: "Simulator", strategy: "Slots") -> LadderRules:
         data, capital = sim.data, sim.settings.total_capital
-        if strategy.per is not None:
-            raise NotImplementedError("entry_by(ladder(...), per=...): max_entries counts positions at once for a ladder")  # fmt: skip
         takes = [b for b in strategy.risk.blocks if isinstance(b, Take)]
         times = [b for b in strategy.risk.blocks if isinstance(b, TimeExit)]
         exits = [b for b in strategy.risk.blocks if isinstance(b, Exit)]
@@ -140,14 +141,14 @@ class Ladder(Tactic):
             raise NotImplementedError("one take, and take and when closing all of the position, are built so far")
         # - with compound, the engine multiplies the size by the equity at each decision
         notional = self.size if self.compound else self.times_capital(self.size, capital)
-        rank = strategy.rank_by
+        rank, most = strategy.rules.rank_by, strategy.rules.max_positions
         return LadderRules(
             first_below=self.per_bar(sim, "first_below", self.first_below),
             add_levels=self.level_table(sim),
             add_sizes=np.array(self.add_sizes, dtype=np.float64),
             **self.take_rules(sim, takes[0] if takes else None),
             **sim.exit_arrays(strategy.risk.sides()),
-            max_positions=data.n_symbols if strategy.max_entries is None else strategy.max_entries,
+            max_positions=data.n_symbols if most is None else most,
             entry=sim.cached("entry", (self.entry,), lambda: sim.full(self.entry, np.bool_).T.copy()),
             notional=sim.cached(
                 "share" if self.compound else "size", (self.size,), lambda: sim.full(notional, np.float64).T.copy()
@@ -296,7 +297,10 @@ class Market(Tactic):
     Risk:
 
       1. Per side, at most one Stop and one Take, written in BySide as position.open_price -+ a number times one
-         volatility expression. FixedRisk needs the Stop.
+         volatility expression or position.open_price times a factor; or as a price of the market data, e.g.
+         stop(low_of_setup), in BySide or outside it for both sides (Qubx's SignalRiskPositionTracker): read at the
+         decision whose signal sets the target, rounded down to the tick, and kept while the position is held. A NaN
+         price places no order. FixedRisk needs the Stop, and sizes by the distance from the entry to it.
       2. TimeExit and Exit blocks, in BySide or outside it. Outside BySide, a block applies to both sides. An Exit
          may compare an expression with the open price: `when(close >= 1.3 * position.open_price)`.
       3. Every block closes the whole position.
@@ -315,6 +319,7 @@ class Market(Tactic):
     module = market
     called = "market"
     hedges = True
+    ruled = ("max_entries", "per", "only_flat")
 
     def __post_init__(self) -> None:
         match self.target:
@@ -330,10 +335,9 @@ class Market(Tactic):
 
     def rules(self, sim: "Simulator", strategy: "Slots") -> MarketRules:
         data, side = sim.data, self.target.side
-        if strategy.max_entries is not None or strategy.rank_by is not None:
-            raise NotImplementedError("entry_by(market(...), max_entries=..., rank_by=...): built for ladder so far")
         mults = {"stop": np.zeros(2), "take": np.zeros(2)}
         factors = {"stop": np.full(2, np.nan), "take": np.full(2, np.nan)}
+        levels: dict[str, list[Expr | None]] = {"stop": [None, None], "take": [None, None]}
         vols = set()
         for block, sides in strategy.risk.sides():
             if block.part != 1.0:
@@ -341,17 +345,22 @@ class Market(Tactic):
             match block:
                 case TimeExit() | Exit():
                     continue
-                case Stop():
-                    vols.add(self.per_side(mults["stop"], factors["stop"], block, block.price, sides, "stop"))
-                case Take():
-                    if len(block.prices()) != 1:
+                case Stop() | Take():
+                    kind = block.called
+                    prices = block.prices() if isinstance(block, Take) else (block.price,)
+                    if len(prices) != 1:
                         raise NotImplementedError(f"market reads one {block.label()} with one price per side so far")
-                    vols.add(self.per_side(mults["take"], factors["take"], block, block.prices()[0], sides, "take"))
+                    if any(isinstance(n, PositionValue) for n in prices[0].nodes()):
+                        if any(levels[kind][x] is not None for x in (0, 1) if sides[x]):
+                            raise NotImplementedError(f"market reads one {block.label()} with one price per side so far")  # fmt: skip
+                        vols.add(self.per_side(mults[kind], factors[kind], block, prices[0], sides, kind))
+                    else:
+                        self.at_level(levels[kind], mults[kind], factors[kind], block, prices[0], sides)
                 case _:
                     raise NotImplementedError(f"market reads stop, take, after and when so far, not {block.label()}")
         vols.discard(None)
-        if isinstance(self.target.sizer, FixedRisk) and not vols and np.isnan(factors["stop"]).any():
-            raise NotImplementedError("FixedRisk sizes by the stop's distance: give each side a stop, position.open_price -+ n * volatility or position.open_price * factor")  # fmt: skip
+        if isinstance(self.target.sizer, FixedRisk) and not vols and any(np.isnan(factors["stop"][x]) and levels["stop"][x] is None for x in (0, 1)):  # fmt: skip
+            raise NotImplementedError("FixedRisk sizes by the stop's distance: give each side a stop, position.open_price -+ n * volatility, position.open_price * factor or a price of the market data")  # fmt: skip
         if len(vols) > 1:
             raise NotImplementedError("the stops and takes of market must be measured in one volatility expression")
         vol = next(iter(vols), None)
@@ -364,6 +373,8 @@ class Market(Tactic):
             take_mult=mults["take"],
             stop_factor=factors["stop"],
             take_factor=factors["take"],
+            **self.level_rules(sim, levels),
+            **self.entry_rules(strategy.rules),
             **sim.exit_arrays(strategy.risk.sides(), positions=True),
             **sim.position_exits(strategy.risk.sides()),
             **self.hedge_rules(sim, strategy),
@@ -371,6 +382,43 @@ class Market(Tactic):
             universe=sim.universe_rows(strategy),
             bar_ns=data.bar_ns,
         )
+
+    @staticmethod
+    def level_rules(sim: "Simulator", levels: dict[str, list[Expr | None]]) -> dict[str, Any]:
+        """
+        The fields of Market's rules for stops and takes at a price of the market data: per side whether it has one, and
+        the prices at each decision, (2, bars, symbols), NaN for a side without one.
+        """
+        out: dict[str, Any] = {}
+        shape = (sim.data.bars, sim.data.n_symbols)
+        for kind, sides in levels.items():
+            out[f"{kind}_by_level"] = np.array([lv is not None for lv in sides], dtype=np.int64)
+            if any(lv is not None for lv in sides):
+                rows = [np.full(shape, np.nan) if lv is None else sim.cached(f"{kind}_level", (lv,), lambda lv=lv: sim.full(lv, np.float64).T.copy()) for lv in sides]  # fmt: skip
+                out[f"{kind}_level"] = np.ascontiguousarray(np.stack(rows))
+        return out
+
+    @staticmethod
+    def entry_rules(rules: Any) -> dict[str, Any]:
+        """
+        The fields of Market's rules for the chain's rules(...): only_flat, and max_entries per period.
+        """
+        if rules.max_entries is None:
+            return dict(only_flat=int(rules.only_flat))
+        return dict(only_flat=int(rules.only_flat), max_entries=int(rules.max_entries), entries_period=rules.per.ns)
+
+    @staticmethod
+    def at_level(levels: list[Any], mults: np.ndarray, factors: np.ndarray, block: Stop | Take, price: Expr, sides: tuple[int, int]) -> None:  # fmt: skip
+        """
+        Puts a stop's or take's price of the market data at the sides it applies to (both outside BySide), one form per
+        side.
+        """
+        for x in (0, 1):
+            if not sides[x]:
+                continue
+            if levels[x] is not None or mults[x] != 0 or not np.isnan(factors[x]):
+                raise NotImplementedError(f"market reads one {block.label()} with one price per side so far")
+            levels[x] = price
 
     def band_rules(self, sim: "Simulator") -> dict[str, Any]:
         """
@@ -495,6 +543,7 @@ class Stops(Tactic):
 
     module = stops
     called = "stops"
+    ruled = ("max_entries", "per")
 
     def __post_init__(self) -> None:
         for name in ("long", "short", "active"):
@@ -518,10 +567,6 @@ class Stops(Tactic):
         data = sim.data
         if self.sizing is None:
             raise ValueError("stops(...) needs its sizing: stops(...) * FixedLeverage(1.0)")
-        if strategy.rank_by is not None:
-            raise NotImplementedError("entry_by(stops(...), rank_by=...) is not built yet")
-        if strategy.max_entries is not None and strategy.per is None:
-            raise NotImplementedError("entry_by(stops(...), max_entries=n) counts entries per period: give per=, e.g. per='1d'")  # fmt: skip
         none = np.full((data.bars, data.n_symbols), np.nan)
         stop_levels = np.stack([none, none])
         for block, sides in strategy.risk.sides():
@@ -552,8 +597,8 @@ class Stops(Tactic):
             stop_levels=np.ascontiguousarray(stop_levels), divide=int(self.sizing.per_symbol),
             per_side=-1 if self.per_side is None else int(self.per_side),
             period=-1 if self.per is None else self.per.ns, oco=int(self.oco),
-            max_entries=-1 if strategy.max_entries is None else int(strategy.max_entries),
-            entries_period=-1 if strategy.per is None else strategy.per.ns,
+            max_entries=-1 if strategy.rules.max_entries is None else int(strategy.rules.max_entries),
+            entries_period=-1 if strategy.rules.per is None else strategy.rules.per.ns,
             **sim.exit_arrays(strategy.risk.sides()), universe=sim.universe_rows(strategy), bar_ns=data.bar_ns,
         )  # fmt: skip
 
@@ -603,8 +648,6 @@ class Limit(Tactic):
 
     def rules(self, sim: "Simulator", strategy: "Slots") -> LimitRules | TargetRules:
         data, target = sim.data, self.target
-        if strategy.max_entries is not None or strategy.rank_by is not None:
-            raise NotImplementedError("entry_by(limit(...), max_entries=..., rank_by=...): built for ladder so far")
         if strategy.risk.blocks:
             raise NotImplementedError(f"limit reads no exits so far, not {', '.join(b.label() for b in strategy.risk.blocks)}")  # fmt: skip
         if not isinstance(target, Stagger):
@@ -668,13 +711,13 @@ class Pairs(Tactic):
     """
     Pairs of the two rows of one asset on two venues, long one and short the other, opened and closed together with the
     same quantity, as a funding-arbitrage strategy's Qubx backtest runs them. Written `pairs(side=leg, enter=enter, leave=leave,
-    size=FixedLeverage(0.1), execution="future_spread")` in `entry_by(..., max_entries=5, rank_by=ev,
-    unique_legs=True)`, after `at("1h +2min", after="open")`.
+    size=FixedLeverage(0.1), execution="future_spread")` in `entry_by(...) >>
+    rules(max_positions=5, rank_by=ev, unique_legs=True)`, after `at("1h +2min", after="open")`.
 
       1. `side`: +1 where the row may be the long leg of its pair; its partner, the other row of its asset (`base`),
          is short.
       2. `enter`: where the pair long the row may open; `leave`: where a held pair long the row closes. The best
-         `rank_by` first, at most `max_entries` pairs held, no row in two pairs.
+         `rank_by` first, at most `max_positions` pairs held, no row in two pairs.
       3. `size`: FixedLeverage(leverage), each row's notional as a fraction of the equity before the decision's fills,
          at the mean of the two rows' quote mids; the same quantity on both rows (jet.engine.pairs). Or a PairsSize,
          which decides the pairs' sizes with its own engine code.
@@ -694,6 +737,7 @@ class Pairs(Tactic):
 
     module = pairs
     called = "pairs"
+    ruled = ("max_positions", "rank_by", "unique_legs")
 
     EXECUTIONS = ("future_spread",)
     WINDOW = 30  # - one-minute rows the future spread averages, from the first at or after the decision's hour
@@ -722,11 +766,12 @@ class Pairs(Tactic):
     def rules(self, sim: "Simulator", strategy: "Slots") -> PairsRules:
         if strategy.at is None:
             raise NotImplementedError('pairs(...) decides at the chain\'s at(...) times: give at(...), e.g. at("1h +2min", after="open")')  # fmt: skip
-        if not strategy.unique_legs:
-            raise NotImplementedError("pairs(...) with a row in two pairs is not built: entry_by(..., unique_legs=True)")
+        if not strategy.rules.unique_legs:
+            raise NotImplementedError("pairs(...) with a row in two pairs is not built: rules(..., unique_legs=True)")
         data = sim.data
         n = data.n_symbols
-        rank = np.zeros((data.bars, n)) if strategy.rank_by is None else sim.full(strategy.rank_by, np.float64).T.copy()
+        rank_by, most = strategy.rules.rank_by, strategy.rules.max_positions
+        rank = np.zeros((data.bars, n)) if rank_by is None else sim.full(rank_by, np.float64).T.copy()
         sized = isinstance(self.size, PairsSize)
         if sized and not self.spreads_known(data):
             # - a PairsSize fills as its own code says: the future spreads only when the data holds them
@@ -743,7 +788,7 @@ class Pairs(Tactic):
             spread_out=spread_out,
             partner=self.partners(data),
             leverage=0.0 if sized else self.size.leverage,
-            max_pairs=n if strategy.max_entries is None else strategy.max_entries,
+            max_pairs=n if most is None else most,
             universe=np.ascontiguousarray(sim.universe_rows(strategy), dtype=np.int64),
         )
         return self.size.rules(sim, strategy, base) if sized else base

@@ -25,13 +25,10 @@ class Slots:
 
     schedule: Length | None = None  # - timeframe of decisions, e.g. "1h" (None for the data's timeframe)
     universe: Any = None  # - symbols that may be traded at each time, e.g. a Top (None for all symbols of the data)
-    per: Any = None  # - entry_by's per: the period max_entries counts entries in (None: positions at once)
     at: Any = None  # - the chain's at(...) step: times of the entry decisions (None: every decision)
     execution: Any = None  # - execution tactic, holding its own signal and sizing: Ladder, Market or Limit
     risk: Any = None  # - risk blocks that exit open positions, joined with |
-    max_entries: int | None = None  # - most symbols held at once (None for no limit)
-    rank_by: Any = None  # - order in which symbols take the free places, highest first (None: the symbols' order)
-    unique_legs: bool = False  # - pairs(...): no row in two pairs
+    rules: Any = None  # - the chain's rules(...) step: limits on the entries (None: none)
     costs: Any = None  # - fees and funding: Fees, Funding or both added
     hedge: Any = None  # - the chain's hedge(...) step (None: no hedge)
 
@@ -39,8 +36,10 @@ class Slots:
         self.schedule = Length.of(self.schedule)
         if self.universe is not None:
             self.universe = Expr.wrap(self.universe)
-        if self.rank_by is not None:
-            self.rank_by = Expr.wrap(self.rank_by)
+        if self.rules is None:
+            from jet.chain import Rules
+
+            self.rules = Rules()
         self.risk = Risk.of(self.risk)
         self.costs = Costs.of(self.costs)
         self._check_slots()
@@ -72,7 +71,7 @@ class Slots:
         """
         Every expression the strategy holds: the universe's, the tactic's, its risk blocks' and a hedge's ratio.
         """
-        roots = [self.universe, self.rank_by, *(self.execution.expressions() if self.execution is not None else ())]
+        roots = [self.universe, self.rules.rank_by, *(self.execution.expressions() if self.execution is not None else ())]  # fmt: skip
         blocks = list(self.risk.blocks)
         while blocks:
             match blocks.pop():
@@ -94,6 +93,8 @@ class Slots:
                 pass
             case _:
                 raise TypeError(f"{type(self.execution).__name__} is not an execution tactic: Ladder, Market or Limit")
+        if self.execution is not None:
+            self.rules.check(self.execution)
         for block in self.risk.blocks:
             if not isinstance(block, RiskBlock):
                 raise TypeError(f"{type(block).__name__} is not a risk block")

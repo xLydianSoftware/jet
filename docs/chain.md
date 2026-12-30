@@ -11,7 +11,8 @@ top20 >> entry_by(market(cross * FixedRisk(0.01))) >> exit_by(stop(...) | after(
 
 1. The shape `top20 >> entry_by(...) >> exit_by(...) >> costs(...)`: `>>` between steps.
 2. A tactic holds its own signal and sizing: `market(cross * FixedRisk(0.01))`, `ladder(dip, size=0.004, ...)`,
-   `limit(Stagger(...))`. `entry_by(...)` holds one tactic, and the most symbols held at once: `max_entries=4`.
+   `limit(Stagger(...))`. `entry_by(...)` holds one tactic; the limits on its entries are the next step,
+   `rules(max_positions=4)`.
 3. `|` joins exits inside `exit_by(...)`: whichever triggers first acts. Python's `or` can't be redefined, so `or` and
    `and` between exits raise an error instead of dropping one.
 4. Costs are one step, the fees and funding added: `costs(U.fees(...) + funding())`.
@@ -422,7 +423,7 @@ take([position.avg_price * (1 + iff(x > 0, x, 0)) for x in margins])
 
 ```python
 buy = stops(long=hi, short=lo, active=win, per_side=1, per="1d", oco=True) * FixedLeverage(1.0)
-U >> entry_by(buy, max_entries=1, per="1d") >> exit_by(after("20min") | when(...)) >> costs(U.fees(...))
+U >> entry_by(buy) >> rules(max_entries=1, per="1d") >> exit_by(after("20min") | when(...)) >> costs(U.fees(...))
 ```
 
 1. `stops(...)` (jet.engine.stops): at each entry decision the entry stops are cancelled and placed again at that
@@ -430,13 +431,78 @@ U >> entry_by(buy, max_entries=1, per="1d") >> exit_by(after("20min") | when(...
    fills at its level (Qubx's accurate_stop_orders_execution); one the quote has already reached is not placed, as
    Qubx's simulated exchange refuses it. `oco`: a fill cancels the other side's stop. Sized by FixedLeverage at the
    level. Exits: `after` and `when`.
-2. `entry_by(..., max_entries=n, per="1d")`: at most n entries of the strategy in each period; the entry that uses the
-   last one cancels every other entry stop (stops so far; a ladder's max_entries stays positions at once).
+2. `rules(max_entries=n, per="1d")`: at most n entries of the strategy in each period; the entry that uses the
+   last one cancels every other entry stop.
 3. Checked against Qubx strategies placing their own stop orders (tests/test_stops.py).
 4. Ladder has no `active=` (no variants that change executions): its first bid is moved at each
    decision where the entry holds and cancelled at the first where it does not; `first_lives` is gone.
 5. Not built from the canvas: FixedRisk sizing of stops (4a, 4b), a `stop(...)` exit at a level for stops,
    `max_leverage=`, at(..., tz=), `.at(..., after=)`.
+
+## Rules on the entries; market's stop and take at a price
+
+```python
+strategy = (
+    NQ
+    >> entry_by(market(signal * FixedLeverage(1.0)))
+    >> rules(only_flat=True, max_entries=2, per="1d")
+    >> exit_by(stop(setup.stop) | take(setup.target) | when(flat))
+    >> costs(...)
+)
+... >> entry_by(ladder(...)) >> rules(max_positions=4) >> ...
+... >> entry_by(pairs(...)) >> rules(max_positions=10, rank_by=ev, unique_legs=True) >> ...
+```
+
+Agreed: a step named `rules(...)`, after `entry_by` and before `hedge`, holding `max_entries` and `only_flat`; then
+`max_positions`, `rank_by` and `unique_legs` moving into it, and entry_by's old arguments removed: `entry_by(...)` holds
+only the tactic.
+
+1. `rules(max_positions=n, rank_by=x)`: the most symbols held at once, highest rank first into the free places (ladder,
+   pairs): what `entry_by(..., max_entries=n, rank_by=x)` was.
+2. `rules(max_entries=n, per="1d")`: the most entries of the strategy in each period, periods counted from midnight UTC
+   (stops, market). Only filled entries count. `max_entries` without `per` raises (positions at once are
+   `max_positions`). With market:
+   - An entry is a fill that leaves the symbol on a side it did not hold before: from flat, or a reversal. A signal on
+     the side held (a resize) or of 0 is not an entry and is never dropped.
+   - At a decision a signal that would open a position is dropped once the period's entries are used: those filled in
+     the period, and those this decision has already sent, in the symbols' order (the data's order; Qubx's
+     ctx.instruments order changes with PYTHONHASHSEED). An entry sent that does not fill (under the minimum size) does
+     not count at the next decision.
+   - A signal of the other side that would replace an exit at the same decision takes its entry there; with none left,
+     the exit closes and the signal is dropped.
+3. `rules(only_flat=True)` (market): a signal other than 0 on a symbol holding a position (to the minimum size) is
+   dropped, whichever side. It is read after the decision's exits: a position an exit closes at this decision leaves
+   the symbol flat, and a signal there opens a new position (two fills, where without the rule the signal replaces
+   the exit in one). A signal of 0 still closes, and stops, takes, `after` and `when` act as before.
+4. A rule set that the tactic does not read raises an error naming both, when the chain is written, e.g.
+   `rules(only_flat=) with ladder(...) is not built: ladder reads max_positions, rank_by` (ladder: max_positions,
+   rank_by; pairs: max_positions, rank_by, unique_legs; stops: max_entries, per; market: max_entries, per, only_flat;
+   limit: none).
+   `entry_by(..., max_entries=4, rank_by=x)` raises a TypeError giving `entry_by(ladder(...)) >> rules(max_positions=4,
+   rank_by=...)`, and `entry_by(..., unique_legs=True)` one giving `rules(unique_legs=True)`.
+5. `rules(unique_legs=True)` (pairs): no row in two pairs, what `entry_by(..., unique_legs=True)` was; pairs without it
+   raises, as before (only True is built).
+6. `market` reads `stop(level)` and `take(level)`, a price of the market data (no position value), one for both sides
+   or in `by_side(...)`, as Qubx's SignalRiskPositionTracker reads a signal's `stop` and `take`:
+   - Read at the decision whose signal sets the target, rounded down to the tick, and placed once the position reaches
+     its target, as the other forms. Kept until the position closes; a later signal on the side held that trades
+     places them again at that decision's prices, as Qubx's tracker does.
+   - FixedRisk sizes from the distance between the entry (the quote) and the stop: min(equity x risk / |stop / entry -
+     1|, max_leverage x equity) / entry. The forms over `position.open_price` are unchanged; one form per side.
+   - NaN: no order for it. With FixedRisk a NaN stop drops the signal (Qubx's run fails there: its RiskController
+     indexes the empty list FixedRiskSizer returns for a signal without a stop). With FixedLeverage Qubx places a limit
+     at NaN that never fills, and logs errors when it cancels it; its fills equal jet's.
+   - Already passed when placed: a take fills at once at the quote, as taker; a stop fills at its own price, at the time
+     it was placed, booked at the next update (qubx.backtester.ome's deferred execution report; jet booked it at the
+     next update's time before, now the placement's).
+7. Checks: tests/test_rules.py `TestMarketRules`: market with `rules(only_flat=True)`, `rules(max_entries=2 or 3,
+   per="1d")` and both, over two UTC days with stops, takes, `after("3h")` and planned exits at the same decisions as
+   signals, gives the fills of a Qubx strategy applying the same rules to the signals it emits (`RuledSignals`); each
+   run differs from the run without rules, and with max_entries the most entries in a day equals it. With the entry
+   check left out of the engine 3 of the 4 runs differ from Qubx. tests/test_market_levels.py: stop and take at prices
+   (FixedRisk and FixedLeverage, both sides and by_side), with a take and two stops already passed, signals without
+   a stop or a take, a reversal and a repeated side, against Qubx's SignalRiskPositionTracker per side (one tracker
+   for both sides gives the same fills there).
 
 ## IC of a value, research only
 
@@ -753,7 +819,8 @@ A chain goes in this order, each step once. Steps in brackets are optional.
 | `[perps(venue, quote="USDT")]` | the perpetuals a `top` ranks: its venue and quote |
 | `[top(n, by=MarketCap(...), every=...)]` | the symbols traded at each time (no universe or top: every symbol of the data) |
 | `[at("HH:MM:SS", ...)]` | the times of day of the entry decisions (none: every bar's decision) |
-| `entry_by(tactic, max_entries=None, rank_by=None)` | the tactic, with its own signal and sizing; the most symbols held at once, and the order in which symbols take free places (ladder only so far) |
+| `entry_by(tactic)` | the tactic, with its own signal and sizing |
+| `[rules(max_positions=, rank_by=, max_entries=, per=, only_flat=, unique_legs=)]` | the limits on the entries: the most symbols held at once and the order in which symbols take free places (ladder, pairs); the most entries per period (stops, market); signals only on flat symbols (market); no row in two pairs (pairs) |
 | `[hedge(row, ratio=1.0, at=None, per="legs")]` | one row held the other way against every leg the entries open, `ratio` times the leg's dollars (market only so far); a ratio expression is read at each time of `at` and applied to the legs' dollars then, or to the equity with `per="equity"` |
 | `[exit_by(a \| b \| ...)]` | the exits that close open positions |
 | `[costs(U.fees(...) + funding())]` | the fees and funding charged |
@@ -769,7 +836,7 @@ The tactics, inside `entry_by(...)`:
   `first_below` under the close (a number or an expression), moved at each decision where `entry` holds and cancelled
   at the first where it does not (no `active=`: only spellings that keep the reference
   executions), then adds at each level from the first
-  fill's price, each its multiple of the first buy. With entry_by's `rank_by`, first bids are placed only for the free
+  fill's price, each its multiple of the first buy. With rules' `rank_by`, first bids are placed only for the free
   places, on the symbols of the highest rank first, and a resting first bid holds its place.
 - `market(side * FixedRisk(...))`, `market(side * InverseVolatility(...))` or `market(side * FixedLeverage(...))`: the
   side (+1 long, -1 short, 0 for no new target) times the sizing is the target. Trades the gap between the target and
@@ -839,7 +906,8 @@ universe = exchanges.perps("BINANCE.UM")[["BTCUSDT", "ETHUSDT", "SOLUSDT"]]
 oversold = ta.rsi(universe.close, 14) < 25
 rsi_ladder = (
     universe
-    >> entry_by(ladder(oversold, size=0.005, first_below=0.002, adds=[(-0.03, 1.0), (-0.06, 2.0)]), max_entries=3)
+    >> entry_by(ladder(oversold, size=0.005, first_below=0.002, adds=[(-0.03, 1.0), (-0.06, 2.0)]))
+    >> rules(max_positions=3)
     >> exit_by(take([position.avg_price * x for x in (1.008, 1.01, 1.012)]) | after("3d"))
     >> costs(U.fees(maker=0.0002, taker=0.0005))
 )
@@ -857,7 +925,7 @@ books = entry_by(limit(Stagger(books=3, leverage=signal, flat_within=0.05, of_la
 
 ## Variants and reading a chain
 
-1. `chain.replace(size=0.004)` replaces an argument of the one step or tactic that has it, e.g. `replace(max_entries=5)`,
+1. `chain.replace(size=0.004)` replaces an argument of the one step or tactic that has it, e.g. `replace(max_positions=5)`,
    `replace(target=cross * InverseVolatility(0.15))`. `chain.replace(top=top(...))` or `replace(ladder=ladder(...))` replaces
    a step or the tactic by its name. An argument two of them have raises an error asking for the name.
 2. The steps not changed are the same objects, so a variant and its chain share their values: run together, an
@@ -900,7 +968,7 @@ Built for case 8 (2026-12-12):
 - `U.funding_interval_hours`: the hours the last funding payment was paid for (the store's column), held as
   `funding_rate`.
 - `pairs(side=, enter=, leave=, size=FixedLeverage(...), execution="future_spread")` with
-  `entry_by(..., max_entries=, rank_by=, unique_legs=True)` and `at(..., after="open")` (canvas E36): jet.execution.Pairs, jet.engine.pairs. Not maker-taker: both legs fill at the
+  `entry_by(...) >> rules(max_positions=, rank_by=, unique_legs=True)` and `at(..., after="open")` (canvas E36): jet.execution.Pairs, jet.engine.pairs. Not maker-taker: both legs fill at the
   decision as the reference's Qubx backtest fills them.
 - A storage per data type: `load(..., storages={"funding_payment": "<storage URI>"})`, read instead
   of `storage` for that type, its tables kept apart in the cache; a key's timeframe as jet or Qubx writes it.
@@ -996,6 +1064,6 @@ What an extension is depends on what it reads:
 
 ## Internal
 
-`jet.slots.Slots` is the form the engine reads: universe, execution (the tactic), risk, max_entries and costs. A chain
+`jet.slots.Slots` is the form the engine reads: universe, execution (the tactic), risk, rules and costs. A chain
 makes it (`chain.slots`). It is not exported, and the engine's tests build it by hand only to check that a chain gives
 it.
