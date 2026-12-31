@@ -32,7 +32,8 @@ class Kept:
     Table kept on disk with the time range it covers.
 
     The range [since, stop) is stored in the parquet file's metadata. A read inside the range is sliced from the file. A
-    read beyond the range reads only the missing part from storage and widens the range.
+    read beyond the range reads only the missing part from storage and widens the range, up to the last row the read
+    returned (Loader.covered).
     """
 
     path: Path  # - parquet file the table is kept in
@@ -363,7 +364,9 @@ class Loader:
           1. Read back what a kept table covers.
           2. Read the rest from storage, `batch` symbols per query. Symbols missing the same spans are read together.
           3. Each query covers at most a year, and `workers` queries run at once.
-          4. Keep the tables read.
+          4. Keep the tables read, each covering up to the last row any symbol of the call returned (covered). A
+             table is written once its batch is read, with the last row known by then; a table written before a later
+             batch returned later rows (a first batch of symbols that stopped trading) has its range widened at the end.
 
         A lake that stores all symbols of a day in one file then reads each file once per batch.
         """
@@ -381,20 +384,30 @@ class Loader:
             if not plans[c][1]:
                 yield j, self._slice(Kept(self._path(place, kind, c)).read()[list(columns)], since, stop)
         reader = self._storage(store)[exchange, self.market] if by_spans else None
+        step = self._step(dtype)
+        last = None  # - the latest row any symbol of this call returned so far
+        written = []  # - (path, its plan, the range end recorded) of the tables written
         for spans, todo in by_spans.items():
             for g in range(0, len(todo), self.batch):
                 group = todo[g : g + self.batch]
                 read = self._read_many(reader, [symbols[j] for j in group], dtype, list(spans), columns)
+                last = self._last(read.values(), last)
                 for j in group:
                     symbol = symbols[j]
-                    reuse, _, (lo, hi) = plans[symbol]
+                    plan = plans[symbol]
+                    reuse, _, (lo, _), _ = plan
                     path = self._path(place, kind, symbol)
                     frame = self._join(read.pop(symbol), Kept(path).read() if reuse else None, spans)
                     frame = self._columns(frame, columns, exchange, symbol, dtype)
-                    self._keep(path, frame, lo, hi)
+                    end = self.covered(plan, last, step)
+                    self._keep(path, frame, lo, end)
+                    written.append((path, plan, end))
                     yield j, self._slice(frame[list(columns)], since, stop)
             if self.folder is not None:
                 self._say(f"<c>{dtype}</c>: <g>{len(todo)}</g> tables written to the cache <m>{Path(self.folder).expanduser() / place / kind}</m>")  # fmt: skip
+        for path, plan, end in written:
+            if path is not None and self.covered(plan, last, step) > end:
+                Kept(path).write(Kept(path).read(), plan[2][0], self.covered(plan, last, step))
 
     def _read_many(self, reader: Any, group: list[str], dtype: str, spans: list[tuple], columns: tuple[str, ...]) -> dict[str, list[pd.DataFrame]]:  # fmt: skip
         """
@@ -421,26 +434,61 @@ class Loader:
                             pieces[symbol][i].append(piece.droplevel(1))
         return {c: [pd.concat(p) if p else pd.DataFrame(columns=list(columns)) for p in pieces[c]] for c in group}
 
-    def _plan(self, path: Path | None, since: pd.Timestamp, stop: pd.Timestamp, columns: tuple[str, ...] = ()) -> tuple[bool, list[tuple], tuple]:  # fmt: skip
+    def _plan(self, path: Path | None, since: pd.Timestamp, stop: pd.Timestamp, columns: tuple[str, ...] = ()) -> tuple[bool, list[tuple], tuple, pd.Timestamp | None]:  # fmt: skip
         """
         What a kept table gives for [since, stop), from its metadata alone.
 
-        Returns three things:
+        Returns four things:
 
           1. Whether the table's rows are used.
           2. The spans still to read from storage, before and after the table.
-          3. The range the table covers once those spans are added.
+          3. The range the table would cover once those spans are added, as asked.
+          4. The end of the range the table covered before (None: none, or a table read again in full).
 
         A table that lacks one of `columns` is read again in full.
         """
         have = None if path is None else Kept(path).range()
         if have is None:
-            return False, [(since, stop)], (since, stop)
+            return False, [(since, stop)], (since, stop), None
         lo, hi = min(since, have[0]), max(stop, have[1])
         if not all(c in Kept(path).columns() for c in columns):
-            return False, [(lo, hi)], (lo, hi)
+            return False, [(lo, hi)], (lo, hi), None
         spans = ([(since, have[0])] if since < have[0] else []) + ([(have[1], stop)] if stop > have[1] else [])
-        return True, spans, (lo, hi)
+        return True, spans, (lo, hi), have[1]
+
+    @staticmethod
+    def covered(plan: tuple, last: pd.Timestamp | None, step: pd.Timedelta) -> pd.Timestamp:
+        """
+        The end of the range a table is recorded to cover after a read: the last row any symbol of the read returned
+        plus `step` (one bar of the data type; a record with no length counts as one ns), never past the end asked
+        (plan[2]) and never short of what the table covered before (plan[3]). With no row returned at all, the range
+        does not grow; a table new to the cache then covers nothing, and the next load asks for it all again.
+        """
+        _, _, (lo, hi), before = plan
+        base = lo if before is None else before
+        return base if last is None else max(base, min(hi, last + step))
+
+    def _step(self, dtype: str) -> pd.Timedelta:
+        # - one bar of the data type, e.g. 4 hours for "ohlc(4h)"; one ns for records with no length (funding_payment)
+        typed = self._typed(dtype)
+        return pd.Timedelta(typed[1] if len(typed) == 2 else 1, "ns")
+
+    @staticmethod
+    def _last(read: Any, last: pd.Timestamp | None, column: str | None = None) -> pd.Timestamp | None:
+        """
+        The latest of `last` and the rows of `read` (lists of tables, as _read_many gives them per symbol), by their
+        time: `column`, else the index (its first level for one indexed by (time, symbol)).
+        """
+        for parts in read:
+            for part in parts:
+                if not len(part):
+                    continue
+                if column is not None:
+                    t = part[column].max()
+                else:
+                    t = (part.index.get_level_values(0) if isinstance(part.index, pd.MultiIndex) else part.index).max()
+                last = t if last is None else max(last, t)
+        return last
 
     @staticmethod
     def _say(text: str) -> None:
@@ -548,7 +596,8 @@ class Loader:
         """
         stop = pd.Timestamp(self.stop)
         path = self._path(".".join(self.caps_source), "market_cap+total_volume", "coins")
-        reuse, spans, (lo, hi) = self._plan(path, since, stop)
+        plan = self._plan(path, since, stop)
+        reuse, spans, (lo, _), _ = plan
         self._say_table(f"market caps and total volumes ({'.'.join(self.caps_source)})", since, stop, reuse, spans, self._name(self.aux))  # fmt: skip
         old = Kept(path).read() if reuse else None
         if spans:
@@ -557,8 +606,9 @@ class Loader:
             for a, b in spans:
                 part = self._read(reader, [], "fundamental", a, b, symbol_in_index=True).reset_index()
                 read.append(part[part["metric"].isin(list(self.METRICS.values()))] if len(part) else part)
+            last = self._last([read], None, "timestamp")
             old = self._join_rows(read, old, spans, "timestamp")
-            self._keep(path, old, lo, hi)
+            self._keep(path, old, lo, self.covered(plan, last, self._step("fundamental")))
         rows = self._slice(old, since, stop, "timestamp").reset_index(drop=True)
         if "metric" not in rows:
             rows = pd.DataFrame(columns=["timestamp", "asset", "metric", "value"])
@@ -575,15 +625,17 @@ class Loader:
         stop = pd.Timestamp(self.stop)
         quote = self.universe.quote
         path = self._path(f"{exchange}.{self.market}", "ohlc(1d)", f"daily_bars.{quote}")
-        reuse, spans, (lo, hi) = self._plan(path, since, stop)
+        plan = self._plan(path, since, stop)
+        reuse, spans, (lo, _), _ = plan
         self._say_table(f"daily bars of the {quote} perpetuals", since, stop, reuse, spans, self._name(self.aux))
         old = Kept(path).read() if reuse else None
         if spans:
             symbols = sorted({i.symbol for i in lookup.find_instruments(exchange, quote=quote, market_type=MarketType(self.market))})  # fmt: skip
             reader = self._storage(self.aux)[exchange, self.market]
             read = [self._read(reader, symbols, "ohlc(1d)", a, b, symbol_in_index=True) for a, b in spans]
+            last = self._last([read], None)
             old = self._join(read, old, tuple(spans))
-            self._keep(path, old, lo, hi)
+            self._keep(path, old, lo, self.covered(plan, last, self._step("ohlc(1d)")))
         return self._slice(old, since, stop)
 
     @staticmethod
