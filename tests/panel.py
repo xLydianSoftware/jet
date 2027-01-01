@@ -42,6 +42,7 @@ class Panel:
     warmup: str | None = None  # - history Jet loads before a symbol joins (None for Qubx's default)
     funding_hours: int | None = None  # - hours between made-up funding payments (None: no funding)
     bar: str = "1min"  # - bar length; `hours` of bars are made either way, e.g. 240 for ten daily bars
+    gaps: tuple[tuple[str, str, str], ...] = ()  # - (symbol, from, to): bars in [from, to) the symbol has none of
 
     @property
     def instruments(self) -> list[Instrument]:
@@ -76,6 +77,9 @@ class Panel:
             )
             frame["volume"] = 1.0
             frame.index.name = "timestamp"
+            for s, a, b in self.gaps:
+                if s == sym:
+                    frame.loc[(frame.index >= pd.Timestamp(a)) & (frame.index < pd.Timestamp(b))] = np.nan
             out[sym] = frame
         return out
 
@@ -127,7 +131,8 @@ class Panel:
         """
         A Qubx simulation of `strategy` on the same bars, as its TradingSessionResult.
         """
-        storage = HandyStorage({f"{self.exchange}:SWAP:{s}": f for s, f in self.frames().items()})
+        # - a gap is bars the store does not hold
+        storage = HandyStorage({f"{self.exchange}:SWAP:{s}": f.dropna(subset=["open"]) for s, f in self.frames().items()})  # fmt: skip
         for s, f in self.funding().items():
             # - funding payments as Qubx's funding_payment records (HandyStorage reads a funding_rate column as another type)
             storage._get_or_create_reader(self.exchange, "SWAP").add(s, "funding_payment", f.rename_axis("timestamp"))

@@ -91,8 +91,11 @@ def hand_out(ex, bars, f_bar, f_time, f_symbol, fi, k, since):
 def hand_out_next(ex, bars, k):
     """
     Hands out the next update after bar k's first updates, for an after-open decision: kept in `popped` and processed
-    after the decision.
+    after the decision. An update an earlier decision handed out and still waiting there (the first after a gap of
+    empty bars) is that next update: the decision runs at once.
     """
+    if ex.popped[0] >= 0:
+        return
     x = pop_next(ex)
     if x < 0 or ex.next_time[x] == np.iinfo(np.int64).max:
         return

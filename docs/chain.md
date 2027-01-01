@@ -120,7 +120,10 @@ at("30 9 * * * 6", after="open")            # - right after the bar's first upda
    second ones, as Qubx runs a scheduled event at that time. It reads the bar's open as the bar's prices
    (jet.evaluation.OpenView): prices, lag, arithmetic, comparisons, iff, sets, Instrument fields and schedule(...) are
    built; indicators, windows of time and across-symbol methods raise for now. Checked against a Qubx strategy
-   reading ohlc[0].close at second 6 (tests/test_after_open.py).
+   reading ohlc[0].close at second 6 (tests/test_after_open.py). Through bars where no symbol has a price, each
+   decision waits for the first update after them, which is processed once, right after the decisions: an order sent
+   at the first decision after the gap fills at that price, as in Qubx (tests/test_after_open_gap.py; before, a second
+   decision in the gap lost that update and the order filled at the price before the gap).
 4. A decision just after a bar's open (after=None, before the first update) reads the bar before, except the fields
    from records (`funding_rate`, `funding_payment`, `capitalization`, `total_volume`), which it reads as of its own time
    (jet.evaluation.BeforeOpenView): at 00:00:01 it sees the payment made at 00:00:00, as a Qubx strategy does.
